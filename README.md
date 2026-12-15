@@ -2,9 +2,9 @@
 
 **Recomp by LoVeMaKeRz** · Windows x64 · Konami GX
 
-![Match 16:9](docs/gameplay.png)
+![16:9](docs/1.png)
 
-![Menu pause / Pause menu](docs/pause-menu.png)
+![16/9 HD](docs/2.png)
 
 ## Français
 
