@@ -1,0 +1,8 @@
+{
+  "version": "0.11.2",
+  "archive_sha256": "7d918f2fe2aa9e4534ad84ec7f094f2a27b5f2fdddb68ad389f129fbfab50380",
+  "files": {
+    "librashader.dll": "b1997d8f4e15ec341ca96d6f6b9dbc80aea47240336809001fbfc18180b5694b",
+    "librashader.h": "a20da26f079e7e15e4736368fa553bb94dd4cc6039078d0af81cd5427bae5393"
+  }
+}

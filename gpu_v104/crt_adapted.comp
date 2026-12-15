@@ -1,0 +1,801 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0,std430) readonly buffer SourceBuffer { uint pixels[]; } src;
+layout(set=0,binding=1,std430) writeonly buffer Target { uint pixels[]; } dst;
+layout(push_constant) uniform Settings { uint width,height,sw,vw,sh,rx,ry,rw,rh,mode,strength,rgba,scale,grid; } p;
+layout(constant_id=0) const uint rg_shader_mode=0xffffffffu;
+uint rg_selected_mode(){return rg_shader_mode==0xffffffffu?p.mode:rg_shader_mode;}
+vec3 samplePixel(ivec2 q){q=clamp(q,ivec2(0),ivec2(int(p.vw)-1,int(p.sh)-1));uint c=src.pixels[uint(q.y)*p.sw+uint(q.x)];return vec3(float((c>>16)&255u),float((c>>8)&255u),float(c&255u))/255.0;}
+vec3 filtered(vec2 q){vec2 t=q-0.5;ivec2 b=ivec2(floor(t));vec2 f=fract(t);return mix(mix(samplePixel(b),samplePixel(b+ivec2(1,0)),f.x),mix(samplePixel(b+ivec2(0,1)),samplePixel(b+ivec2(1,1)),f.x),f.y);}
+uint packColor(vec3 c){uvec3 v=uvec3(round(clamp(c,0.0,1.0)*255.0));return 0xff000000u|(p.rgba!=0u?(v.b<<16)|(v.g<<8)|v.r:(v.r<<16)|(v.g<<8)|v.b);}
+bool outsideUV(vec2 uv){return any(lessThan(uv,vec2(0)))||any(greaterThanEqual(uv,vec2(1)));}
+struct RGSizes {vec4 OutputSize;vec4 OriginalSize;vec4 SourceSize;};
+RGSizes rg_sizes;vec2 rg_uv;vec4 rg_color;
+// The Slang virtual source lattice and the actual HD texture are independent.
+float gridScale(){return p.grid==0u?float(max(p.scale,1u)):1.0;}
+vec2 gridSize(){return vec2(p.vw,p.sh)/gridScale();}
+vec2 rg_phase;
+// Shift only virtual texel-centre taps, not continuous texture coordinates.
+// This keeps the subpixel HD detail instead of reconstructing a low-res image.
+vec2 detailUV(vec2 uv){if(gridScale()<=1.0)return uv;vec2 d=abs(fract(uv*gridSize())-0.5);return uv+rg_phase*(vec2(1)-step(vec2(0.002),d));}
+vec4 rg_texture(vec2 uv){return vec4(samplePixel(ivec2(floor(detailUV(uv)*vec2(p.vw,p.sh)))),1.0);}
+vec4 rg_texture_black(vec2 uv){if(outsideUV(detailUV(uv)))return vec4(0,0,0,1);return rg_texture(uv);}
+vec4 rg_texture_linear(vec2 uv){return vec4(filtered(detailUV(uv)*vec2(p.vw,p.sh)),1.0);}
+
+#define RG_HAS_EASY 1
+
+// Upstream crt-easymode.slang, locally adapted; see cached original.
+struct RG_easy_Params {float BRIGHT_BOOST;float DILATION;float GAMMA_INPUT;float GAMMA_OUTPUT;float MASK_SIZE;float MASK_STAGGER;float MASK_STRENGTH;float MASK_DOT_HEIGHT;float MASK_DOT_WIDTH;float SCANLINE_CUTOFF;float SCANLINE_BEAM_WIDTH_MAX;float SCANLINE_BEAM_WIDTH_MIN;float SCANLINE_BRIGHT_MAX;float SCANLINE_BRIGHT_MIN;float SCANLINE_STRENGTH;float SHARPNESS_H;float SHARPNESS_V;};
+RG_easy_Params rg_easy_params;
+
+
+
+#define FIX(c) max(abs(c), 1e-5)
+#define PI 3.141592653589
+
+#define TEX2D(c) dilate(rg_texture( c))
+
+// Set to 0 to use linear filter and gain speed
+#define ENABLE_LANCZOS 1
+
+vec4 dilate(vec4 col)
+{
+    vec4 x = mix(vec4(1.0), col, rg_easy_params.DILATION);
+
+    return col * x;
+}
+
+float curve_distance(float x, float sharp)
+{
+
+/*
+    apply half-circle s-curve to distance for sharper (more pixelated) interpolation
+    single line formula for Graph Toy:
+    0.5 - sqrt(0.25 - (x - step(0.5, x)) * (x - step(0.5, x))) * sign(0.5 - x)
+*/
+
+    float x_step = step(0.5, x);
+    float curve = 0.5 - sqrt(0.25 - (x - x_step) * (x - x_step)) * sign(0.5 - x);
+
+    return mix(x, curve, sharp);
+}
+
+mat4x4 get_color_matrix(vec2 co, vec2 dx)
+{
+    return mat4x4(TEX2D(co - dx), TEX2D(co), TEX2D(co + dx), TEX2D(co + 2.0 * dx));
+}
+
+vec3 filter_lanczos(vec4 coeffs, mat4x4 color_matrix)
+{
+    vec4 col        = color_matrix * coeffs;
+    vec4 sample_min = min(color_matrix[1], color_matrix[2]);
+    vec4 sample_max = max(color_matrix[1], color_matrix[2]);
+
+    col = clamp(col, sample_min, sample_max);
+
+    return col.rgb;
+}
+
+/* main_fragment */
+void rg_easy_main()
+{
+    vec2 dx     = vec2(rg_sizes.SourceSize.z, 0.0);
+    vec2 dy     = vec2(0.0, rg_sizes.SourceSize.w);
+    vec2 pix_co = rg_uv * rg_sizes.SourceSize.xy - vec2(0.5, 0.5);
+    vec2 tex_co = (floor(pix_co) + vec2(0.5, 0.5)) * rg_sizes.SourceSize.zw;
+    vec2 dist   = fract(pix_co);
+    float curve_x;
+    vec3 col, col2;
+
+#if ENABLE_LANCZOS
+    curve_x = curve_distance(dist.x, rg_easy_params.SHARPNESS_H * rg_easy_params.SHARPNESS_H);
+
+    vec4 coeffs = PI * vec4(1.0 + curve_x, curve_x, 1.0 - curve_x, 2.0 - curve_x);
+
+    coeffs = FIX(coeffs);
+    coeffs = 2.0 * sin(coeffs) * sin(coeffs * 0.5) / (coeffs * coeffs);
+    coeffs /= dot(coeffs, vec4(1.0));
+
+    col  = filter_lanczos(coeffs, get_color_matrix(tex_co, dx));
+    col2 = filter_lanczos(coeffs, get_color_matrix(tex_co + dy, dx));
+#else
+    curve_x = curve_distance(dist.x, rg_easy_params.SHARPNESS_H);
+
+    col  = mix(TEX2D(tex_co).rgb,      TEX2D(tex_co + dx).rgb,      curve_x);
+    col2 = mix(TEX2D(tex_co + dy).rgb, TEX2D(tex_co + dx + dy).rgb, curve_x);
+#endif
+
+    col = mix(col, col2, curve_distance(dist.y, rg_easy_params.SHARPNESS_V));
+    col = pow(col, vec3(rg_easy_params.GAMMA_INPUT / (rg_easy_params.DILATION + 1.0)));
+
+    float luma        = dot(vec3(0.2126, 0.7152, 0.0722), col);
+    float bright      = (max(col.r, max(col.g, col.b)) + luma) * 0.5;
+    float scan_bright = clamp(bright, rg_easy_params.SCANLINE_BRIGHT_MIN, rg_easy_params.SCANLINE_BRIGHT_MAX);
+    float scan_beam   = clamp(bright * rg_easy_params.SCANLINE_BEAM_WIDTH_MAX, rg_easy_params.SCANLINE_BEAM_WIDTH_MIN, rg_easy_params.SCANLINE_BEAM_WIDTH_MAX);
+    float scan_weight = 1.0 - pow(cos(rg_uv.y * 2.0 * PI * rg_sizes.SourceSize.y) * 0.5 + 0.5, scan_beam) * rg_easy_params.SCANLINE_STRENGTH;
+
+    float mask   = 1.0 - rg_easy_params.MASK_STRENGTH;    
+    vec2 mod_fac = floor(rg_uv * rg_sizes.OutputSize.xy * rg_sizes.SourceSize.xy / (rg_sizes.SourceSize.xy * vec2(rg_easy_params.MASK_SIZE, rg_easy_params.MASK_DOT_HEIGHT * rg_easy_params.MASK_SIZE)));
+    int dot_no   = int(mod((mod_fac.x + mod(mod_fac.y, 2.0) * rg_easy_params.MASK_STAGGER) / rg_easy_params.MASK_DOT_WIDTH, 3.0));
+    vec3 mask_weight;
+
+    if      (dot_no == 0) mask_weight = vec3(1.0,  mask, mask);
+    else if (dot_no == 1) mask_weight = vec3(mask, 1.0,  mask);
+    else                  mask_weight = vec3(mask, mask, 1.0);
+
+    if (rg_sizes.SourceSize.y >= rg_easy_params.SCANLINE_CUTOFF) 
+        scan_weight = 1.0;
+
+    col2 = col.rgb;
+    col *= vec3(scan_weight);
+    col  = mix(col, col2, scan_bright);
+    col *= mask_weight;
+    col  = pow(col, vec3(1.0 / rg_easy_params.GAMMA_OUTPUT));
+
+    rg_color = vec4(col * rg_easy_params.BRIGHT_BOOST, 1.0);
+}
+
+void rg_easy_init(){rg_easy_params.BRIGHT_BOOST=1.200000000;rg_easy_params.DILATION=1.000000000;rg_easy_params.GAMMA_INPUT=2.000000000;rg_easy_params.GAMMA_OUTPUT=1.800000000;rg_easy_params.MASK_SIZE=1.000000000;rg_easy_params.MASK_STAGGER=0.000000000;rg_easy_params.MASK_STRENGTH=0.300000000;rg_easy_params.MASK_DOT_HEIGHT=1.000000000;rg_easy_params.MASK_DOT_WIDTH=1.000000000;rg_easy_params.SCANLINE_CUTOFF=400.000000000;rg_easy_params.SCANLINE_BEAM_WIDTH_MAX=1.500000000;rg_easy_params.SCANLINE_BEAM_WIDTH_MIN=1.500000000;rg_easy_params.SCANLINE_BRIGHT_MAX=0.650000000;rg_easy_params.SCANLINE_BRIGHT_MIN=0.350000000;rg_easy_params.SCANLINE_STRENGTH=1.000000000;rg_easy_params.SHARPNESS_H=0.500000000;rg_easy_params.SHARPNESS_V=1.000000000;}
+
+#undef FIX
+#undef PI
+#undef TEX2D
+#undef ENABLE_LANCZOS
+#define RG_HAS_LOTTES 1
+
+// Upstream crt-lottes.slang, locally adapted; see cached original.
+struct RG_lottes_Params {float hardScan;float hardPix;float warpX;float warpY;float maskDark;float maskLight;float scaleInLinearGamma;float shadowMask;float brightBoost;float hardBloomScan;float hardBloomPix;float bloomAmount;float shape;};
+RG_lottes_Params rg_lottes_params;
+
+
+
+//Uncomment to reduce instructions with simpler linearization
+//(fixes HD3000 Sandy Bridge IGP)
+//#define SIMPLE_LINEAR_GAMMA
+#define DO_BLOOM 1
+
+// ------------- //
+
+// sRGB to Linear.
+// Assuming using sRGB typed textures this should not be needed.
+#ifdef SIMPLE_LINEAR_GAMMA
+float ToLinear1(float c)
+{
+    return c;
+}
+vec3 ToLinear(vec3 c)
+{
+    return c;
+}
+vec3 ToSrgb(vec3 c)
+{
+    return pow(c, vec3(1.0 / 2.2));
+}
+#else
+float ToLinear1(float c)
+{
+    if (rg_lottes_params.scaleInLinearGamma == 0) 
+        return c;
+    
+    return(c<=0.04045) ? c/12.92 : pow((c + 0.055)/1.055, 2.4);
+}
+
+vec3 ToLinear(vec3 c)
+{
+    if (rg_lottes_params.scaleInLinearGamma==0) 
+        return c;
+    
+    return vec3(ToLinear1(c.r), ToLinear1(c.g), ToLinear1(c.b));
+}
+
+// Linear to sRGB.
+// Assuming using sRGB typed textures this should not be needed.
+float ToSrgb1(float c)
+{
+    if (rg_lottes_params.scaleInLinearGamma == 0) 
+        return c;
+    
+    return(c<0.0031308 ? c*12.92 : 1.055*pow(c, 0.41666) - 0.055);
+}
+
+vec3 ToSrgb(vec3 c)
+{
+    if (rg_lottes_params.scaleInLinearGamma == 0) 
+        return c;
+    
+    return vec3(ToSrgb1(c.r), ToSrgb1(c.g), ToSrgb1(c.b));
+}
+#endif
+
+
+
+// Nearest emulated sample given floating point position and texel offset.
+// Also zero's off screen.
+vec3 Fetch(vec2 pos,vec2 off){
+  pos=(floor(pos*rg_sizes.SourceSize.xy+off)+vec2(0.5,0.5))/rg_sizes.SourceSize.xy;
+#ifdef SIMPLE_LINEAR_GAMMA
+  return ToLinear(rg_lottes_params.brightBoost * pow(rg_texture_black(pos.xy).rgb, vec3(2.2)));
+#else
+  return ToLinear(rg_lottes_params.brightBoost * rg_texture_black(pos.xy).rgb);
+#endif
+}
+  
+// Distance in emulated pixels to nearest texel.
+vec2 Dist(vec2 pos)
+{
+    pos = pos*rg_sizes.SourceSize.xy;
+    
+    return -((pos - floor(pos)) - vec2(0.5));
+}
+    
+// 1D Gaussian.
+float Gaus(float pos, float scale)
+{
+    return exp2(scale*pow(abs(pos), rg_lottes_params.shape));
+}
+
+// 3-tap Gaussian filter along horz line.
+vec3 Horz3(vec2 pos, float off)
+{
+    vec3 b    = Fetch(pos, vec2(-1.0, off));
+    vec3 c    = Fetch(pos, vec2( 0.0, off));
+    vec3 d    = Fetch(pos, vec2( 1.0, off));
+    float dst = Dist(pos).x;
+
+    // Convert distance to weight.
+    float scale = rg_lottes_params.hardPix;
+    float wb = Gaus(dst-1.0,scale);
+    float wc = Gaus(dst+0.0,scale);
+    float wd = Gaus(dst+1.0,scale);
+
+    // Return filtered sample.
+    return (b*wb+c*wc+d*wd)/(wb+wc+wd);
+}
+
+// 5-tap Gaussian filter along horz line.
+vec3 Horz5(vec2 pos,float off){
+    vec3 a = Fetch(pos,vec2(-2.0, off));
+    vec3 b = Fetch(pos,vec2(-1.0, off));
+    vec3 c = Fetch(pos,vec2( 0.0, off));
+    vec3 d = Fetch(pos,vec2( 1.0, off));
+    vec3 e = Fetch(pos,vec2( 2.0, off));
+    
+    float dst = Dist(pos).x;
+    // Convert distance to weight.
+    float scale = rg_lottes_params.hardPix;
+    float wa = Gaus(dst - 2.0, scale);
+    float wb = Gaus(dst - 1.0, scale);
+    float wc = Gaus(dst + 0.0, scale);
+    float wd = Gaus(dst + 1.0, scale);
+    float we = Gaus(dst + 2.0, scale);
+    
+    // Return filtered sample.
+    return (a*wa+b*wb+c*wc+d*wd+e*we)/(wa+wb+wc+wd+we);
+}
+  
+// 7-tap Gaussian filter along horz line.
+vec3 Horz7(vec2 pos,float off)
+{
+    vec3 a = Fetch(pos, vec2(-3.0, off));
+    vec3 b = Fetch(pos, vec2(-2.0, off));
+    vec3 c = Fetch(pos, vec2(-1.0, off));
+    vec3 d = Fetch(pos, vec2( 0.0, off));
+    vec3 e = Fetch(pos, vec2( 1.0, off));
+    vec3 f = Fetch(pos, vec2( 2.0, off));
+    vec3 g = Fetch(pos, vec2( 3.0, off));
+
+    float dst = Dist(pos).x;
+    // Convert distance to weight.
+    float scale = rg_lottes_params.hardBloomPix;
+    float wa = Gaus(dst - 3.0, scale);
+    float wb = Gaus(dst - 2.0, scale);
+    float wc = Gaus(dst - 1.0, scale);
+    float wd = Gaus(dst + 0.0, scale);
+    float we = Gaus(dst + 1.0, scale);
+    float wf = Gaus(dst + 2.0, scale);
+    float wg = Gaus(dst + 3.0, scale);
+
+    // Return filtered sample.
+    return (a*wa+b*wb+c*wc+d*wd+e*we+f*wf+g*wg)/(wa+wb+wc+wd+we+wf+wg);
+}
+  
+// Return scanline weight.
+float Scan(vec2 pos, float off)
+{
+    float dst = Dist(pos).y;
+
+    return Gaus(dst + off, rg_lottes_params.hardScan);
+}
+  
+// Return scanline weight for bloom.
+float BloomScan(vec2 pos, float off)
+{
+    float dst = Dist(pos).y;
+    
+    return Gaus(dst + off, rg_lottes_params.hardBloomScan);
+}
+
+// Allow nearest three lines to effect pixel.
+vec3 Tri(vec2 pos)
+{
+    vec3 a = Horz3(pos,-1.0);
+    vec3 b = Horz5(pos, 0.0);
+    vec3 c = Horz3(pos, 1.0);
+    
+    float wa = Scan(pos,-1.0); 
+    float wb = Scan(pos, 0.0);
+    float wc = Scan(pos, 1.0);
+    
+    return a*wa + b*wb + c*wc;
+}
+  
+// Small bloom.
+vec3 Bloom(vec2 pos)
+{
+    vec3 a = Horz5(pos,-2.0);
+    vec3 b = Horz7(pos,-1.0);
+    vec3 c = Horz7(pos, 0.0);
+    vec3 d = Horz7(pos, 1.0);
+    vec3 e = Horz5(pos, 2.0);
+
+    float wa = BloomScan(pos,-2.0);
+    float wb = BloomScan(pos,-1.0); 
+    float wc = BloomScan(pos, 0.0);
+    float wd = BloomScan(pos, 1.0);
+    float we = BloomScan(pos, 2.0);
+
+    return a*wa+b*wb+c*wc+d*wd+e*we;
+}
+  
+// Distortion of scanlines, and end of screen alpha.
+vec2 Warp(vec2 pos)
+{
+    pos  = pos*2.0-1.0;    
+    pos *= vec2(1.0 + (pos.y*pos.y)*rg_lottes_params.warpX, 1.0 + (pos.x*pos.x)*rg_lottes_params.warpY);
+    
+    return pos*0.5 + 0.5;
+}
+  
+// Shadow mask.
+vec3 Mask(vec2 pos)
+{
+    vec3 mask = vec3(rg_lottes_params.maskDark, rg_lottes_params.maskDark, rg_lottes_params.maskDark);
+  
+    // Very compressed TV style shadow mask.
+    if (rg_lottes_params.shadowMask == 1.0) 
+    {
+        float line = rg_lottes_params.maskLight;
+        float odd = 0.0;
+        
+        if (fract(pos.x*0.166666666) < 0.5) odd = 1.0;
+        if (fract((pos.y + odd) * 0.5) < 0.5) line = rg_lottes_params.maskDark;  
+        
+        pos.x = fract(pos.x*0.333333333);
+
+        if      (pos.x < 0.333) mask.r = rg_lottes_params.maskLight;
+        else if (pos.x < 0.666) mask.g = rg_lottes_params.maskLight;
+        else                    mask.b = rg_lottes_params.maskLight;
+        mask*=line;  
+    } 
+
+    // Aperture-grille.
+    else if (rg_lottes_params.shadowMask == 2.0) 
+    {
+        pos.x = fract(pos.x*0.333333333);
+
+        if      (pos.x < 0.333) mask.r = rg_lottes_params.maskLight;
+        else if (pos.x < 0.666) mask.g = rg_lottes_params.maskLight;
+        else                    mask.b = rg_lottes_params.maskLight;
+    } 
+
+    // Stretched VGA style shadow mask (same as prior shaders).
+    else if (rg_lottes_params.shadowMask == 3.0) 
+    {
+        pos.x += pos.y*3.0;
+        pos.x  = fract(pos.x*0.166666666);
+
+        if      (pos.x < 0.333) mask.r = rg_lottes_params.maskLight;
+        else if (pos.x < 0.666) mask.g = rg_lottes_params.maskLight;
+        else                    mask.b = rg_lottes_params.maskLight;
+    }
+
+    // VGA style shadow mask.
+    else if (rg_lottes_params.shadowMask == 4.0) 
+    {
+        pos.xy  = floor(pos.xy*vec2(1.0, 0.5));
+        pos.x  += pos.y*3.0;
+        pos.x   = fract(pos.x*0.166666666);
+
+        if      (pos.x < 0.333) mask.r = rg_lottes_params.maskLight;
+        else if (pos.x < 0.666) mask.g = rg_lottes_params.maskLight;
+        else                    mask.b = rg_lottes_params.maskLight;
+    }
+
+    return mask;
+}
+
+void rg_lottes_main()
+{
+    vec2 pos = Warp(rg_uv);
+    vec3 outColor = Tri(pos);
+
+#ifdef DO_BLOOM
+    //Add Bloom
+    outColor.rgb += Bloom(pos)*rg_lottes_params.bloomAmount;
+#endif
+
+    if (rg_lottes_params.shadowMask > 0.0)
+        outColor.rgb *= Mask(rg_uv.xy / rg_sizes.OutputSize.zw * 1.000001);
+    
+#ifdef GL_ES    /* TODO/FIXME - hacky clamp fix */
+    vec2 bordertest = (pos);
+    if ( bordertest.x > 0.0001 && bordertest.x < 0.9999 && bordertest.y > 0.0001 && bordertest.y < 0.9999)
+        outColor.rgb = outColor.rgb;
+    else
+        outColor.rgb = vec3(0.0);
+#endif
+    rg_color = vec4(ToSrgb(outColor.rgb), 1.0);
+}
+
+void rg_lottes_init(){rg_lottes_params.hardScan=-8.000000000;rg_lottes_params.hardPix=-3.000000000;rg_lottes_params.warpX=0.031000000;rg_lottes_params.warpY=0.041000000;rg_lottes_params.maskDark=0.500000000;rg_lottes_params.maskLight=1.500000000;rg_lottes_params.scaleInLinearGamma=1.000000000;rg_lottes_params.shadowMask=3.000000000;rg_lottes_params.brightBoost=1.000000000;rg_lottes_params.hardBloomScan=-2.000000000;rg_lottes_params.hardBloomPix=-1.500000000;rg_lottes_params.bloomAmount=0.150000000;rg_lottes_params.shape=2.000000000;}
+
+#undef DO_BLOOM
+#define RG_HAS_APERTURE 1
+
+// Upstream crt-aperture.slang adapted locally; original in cache.
+struct RG_aperture_Params {float SHARPNESS_IMAGE;float SHARPNESS_EDGES;float GLOW_WIDTH;float GLOW_HEIGHT;float GLOW_HALATION;float GLOW_DIFFUSION;float MASK_COLORS;float MASK_STRENGTH;float MASK_SIZE;float SCANLINE_SIZE_MIN;float SCANLINE_SIZE_MAX;float SCANLINE_SHAPE;float SCANLINE_OFFSET;float GAMMA_INPUT;float GAMMA_OUTPUT;float BRIGHTNESS;};
+RG_aperture_Params rg_aperture_params;
+#define FIX(c) max(abs(c), 1e-5)
+#define PI 3.141592653589
+#define TEX2D(c) pow(rg_texture_linear( c).rgb, vec3(rg_aperture_params.GAMMA_INPUT))
+#define saturate(c) clamp(c, 0.0, 1.0)
+
+mat3x3 rg_ap_get_color_matrix(vec2 co, vec2 dx)
+{
+    return mat3x3(TEX2D(co - dx), TEX2D(co), TEX2D(co + dx));
+}
+
+vec3 rg_ap_blur(mat3 m, float dist, float rad)
+{
+    vec3 x = vec3(dist - 1.0, dist, dist + 1.0) / rad;
+    vec3 w = exp2(x * x * -1.0);
+
+    return (m[0] * w.x + m[1] * w.y + m[2] * w.z) / (w.x + w.y + w.z);
+}
+
+vec3 rg_ap_filter_gaussian(vec2 co, vec2 tex_size)
+{
+    vec2 dx = vec2(1.0 / tex_size.x, 0.0);
+    vec2 dy = vec2(0.0, 1.0 / tex_size.y);
+    vec2 pix_co = co * tex_size;
+    vec2 tex_co = (floor(pix_co) + 0.5) / tex_size;
+    vec2 dist = (fract(pix_co) - 0.5) * -1.0;
+
+    mat3x3 line0 = rg_ap_get_color_matrix( tex_co - dy, dx);
+    mat3x3 line1 = rg_ap_get_color_matrix( tex_co, dx);
+    mat3x3 line2 = rg_ap_get_color_matrix( tex_co + dy, dx);
+    mat3x3 column = mat3x3(rg_ap_blur(line0, dist.x, rg_aperture_params.GLOW_WIDTH),
+                               rg_ap_blur(line1, dist.x, rg_aperture_params.GLOW_WIDTH),
+                               rg_ap_blur(line2, dist.x, rg_aperture_params.GLOW_WIDTH));
+
+    return rg_ap_blur(column, dist.y, rg_aperture_params.GLOW_HEIGHT);
+}
+
+vec3 rg_ap_filter_lanczos(vec2 co, vec2 tex_size, float sharp)
+{
+    tex_size.x *= sharp;
+
+    vec2 dx = vec2(1.0 / tex_size.x, 0.0);
+    vec2 pix_co = co * tex_size - vec2(0.5, 0.0);
+    vec2 tex_co = (floor(pix_co) + vec2(0.5, 0.001)) / tex_size;
+    vec2 dist = fract(pix_co);
+    vec4 coef = PI * vec4(dist.x + 1.0, dist.x, dist.x - 1.0, dist.x - 2.0);
+
+    coef = FIX(coef);
+    coef = 2.0 * sin(coef) * sin(coef / 2.0) / (coef * coef);
+    coef /= dot(coef, vec4(1.0));
+
+    vec4 col1 = vec4(TEX2D(tex_co), 1.0);
+    vec4 col2 = vec4(TEX2D(tex_co + dx), 1.0);
+
+    return (mat4x4(col1, col1, col2, col2) * coef).rgb;
+}
+
+vec3 rg_ap_get_scanline_weight(float x, vec3 col)
+{
+    vec3 beam = mix(vec3(rg_aperture_params.SCANLINE_SIZE_MIN), vec3(rg_aperture_params.SCANLINE_SIZE_MAX), pow(col, vec3(1.0 / rg_aperture_params.SCANLINE_SHAPE)));
+    vec3 x_mul = 2.0 / beam;
+    vec3 x_offset = x_mul * 0.5;
+
+    return smoothstep(0.0, 1.0, 1.0 - abs(x * x_mul - x_offset)) * x_offset;
+}
+
+vec3 rg_ap_get_mask_weight(float x)
+{
+    float i = mod(floor(x * rg_sizes.OutputSize.x * rg_sizes.SourceSize.x / (rg_sizes.SourceSize.x * rg_aperture_params.MASK_SIZE)), rg_aperture_params.MASK_COLORS);
+
+    if (i == 0.0) return mix(vec3(1.0, 0.0, 1.0), vec3(1.0, 0.0, 0.0), rg_aperture_params.MASK_COLORS - 2.0);
+    else if (i == 1.0) return vec3(0.0, 1.0, 0.0);
+    else return vec3(0.0, 0.0, 1.0);
+}
+
+
+
+
+
+void rg_aperture_main()
+{
+    float scale = max(1.0, floor(rg_sizes.OutputSize.y * rg_sizes.SourceSize.w));
+    float offset = 1.0 / scale * 0.5;
+    
+    if (bool(mod(scale, 2.0))) offset = 0.0;
+    
+    vec2 co = (rg_uv * rg_sizes.SourceSize.xy - vec2(0.0, offset * rg_aperture_params.SCANLINE_OFFSET)) * rg_sizes.SourceSize.zw;
+    vec3 col_glow = rg_ap_filter_gaussian( co, rg_sizes.SourceSize.xy);
+    vec3 col_soft = rg_ap_filter_lanczos( co, rg_sizes.SourceSize.xy, rg_aperture_params.SHARPNESS_IMAGE);
+    vec3 col_sharp = rg_ap_filter_lanczos( co, rg_sizes.SourceSize.xy, rg_aperture_params.SHARPNESS_EDGES);
+    vec3 col = sqrt(col_sharp * col_soft);
+
+    col *= rg_ap_get_scanline_weight(fract(co.y * rg_sizes.SourceSize.y), col_soft);
+    col_glow = saturate(col_glow - col);
+    col += col_glow * col_glow * rg_aperture_params.GLOW_HALATION;
+    col = mix(col, col * rg_ap_get_mask_weight(rg_uv.x) * rg_aperture_params.MASK_COLORS, rg_aperture_params.MASK_STRENGTH);
+    col += col_glow * rg_aperture_params.GLOW_DIFFUSION;
+    col = pow(col * rg_aperture_params.BRIGHTNESS, vec3(1.0 / rg_aperture_params.GAMMA_OUTPUT));
+   rg_color = vec4(col, 1.0);
+}
+
+void rg_aperture_init(){rg_aperture_params.SHARPNESS_IMAGE=1.000000000;rg_aperture_params.SHARPNESS_EDGES=3.000000000;rg_aperture_params.GLOW_WIDTH=0.500000000;rg_aperture_params.GLOW_HEIGHT=0.500000000;rg_aperture_params.GLOW_HALATION=0.100000000;rg_aperture_params.GLOW_DIFFUSION=0.050000000;rg_aperture_params.MASK_COLORS=2.000000000;rg_aperture_params.MASK_STRENGTH=0.300000000;rg_aperture_params.MASK_SIZE=1.000000000;rg_aperture_params.SCANLINE_SIZE_MIN=0.500000000;rg_aperture_params.SCANLINE_SIZE_MAX=1.500000000;rg_aperture_params.SCANLINE_SHAPE=2.500000000;rg_aperture_params.SCANLINE_OFFSET=1.000000000;rg_aperture_params.GAMMA_INPUT=2.400000000;rg_aperture_params.GAMMA_OUTPUT=2.400000000;rg_aperture_params.BRIGHTNESS=1.500000000;}
+#undef FIX
+#undef PI
+#undef TEX2D
+#undef saturate
+#define RG_HAS_PI 1
+
+// Upstream crt-pi.slang adapted locally; original in cache.
+struct RG_pi_Params {float CURVATURE_X;float CURVATURE_Y;float MASK_BRIGHTNESS;float SCANLINE_WEIGHT;float SCANLINE_GAP_BRIGHTNESS;float BLOOM_FACTOR;float INPUT_GAMMA;float OUTPUT_GAMMA;};
+RG_pi_Params rg_pi_params;
+
+
+
+
+/* MASK_TYPE: 0 = none, 1 = green/magenta, 2 = trinitron(ish) */
+#define MASK_TYPE 2
+
+#define SCANLINES
+
+//#define FAKE_GAMMA
+//#define GAMMA
+//#define SHARPER
+#define MULTISAMPLE
+
+/*
+    crt-pi - A Raspberry Pi friendly CRT shader.
+    Copyright (C) 2015-2016 davej
+    This program is free software; you can redistribute it and/or modify it
+    under the terms of the GNU General Public License as published by the Free
+    Software Foundation; either version 2 of the License, or (at your option)
+    any later version.
+
+Notes:
+This shader is designed to work well on Raspberry Pi GPUs (i.e. 1080P @ 60Hz on
+a game with a 4:3 aspect ratio). 
+It pushes the Pi's GPU hard and enabling some features will slow it down so that
+it is no longer able to match 1080P @ 60Hz. 
+You will need to overclock your Pi to the fastest setting in raspi-config to get
+the best results from this shader: 'Pi2' for Pi2 and 'Turbo' for original Pi and
+Pi Zero. 
+Note: Pi2s are slower at running the shader than other Pis, this seems to be
+down to Pi2s lower maximum memory speed. 
+Pi2s don't quite manage 1080P @ 60Hz - they drop about 1 in 1000 frames. 
+You probably won't notice this, but if you do, try enabling FAKE_GAMMA.
+SCANLINES enables scanlines. 
+You'll almost certainly want to use it with MULTISAMPLE to reduce moire effects. 
+SCANLINE_WEIGHT defines how wide scanlines are (it is an inverse value so a
+higher number = thinner lines). 
+SCANLINE_GAP_BRIGHTNESS defines how dark the gaps between the scan lines are. 
+Darker gaps between scan lines make moire effects more likely.
+GAMMA enables gamma correction using the values in INPUT_GAMMA and OUTPUT_GAMMA.
+FAKE_GAMMA causes it to ignore the values in INPUT_GAMMA and OUTPUT_GAMMA and 
+approximate gamma correction in a way which is faster than true gamma whilst 
+still looking better than having none. 
+You must have GAMMA defined to enable FAKE_GAMMA.
+CURVATURE distorts the screen by CURVATURE_X and CURVATURE_Y. 
+Curvature slows things down a lot.
+By default the shader uses linear blending horizontally. If you find this too
+blury, enable SHARPER.
+BLOOM_FACTOR controls the increase in width for bright scanlines.
+MASK_TYPE defines what, if any, shadow mask to use. MASK_BRIGHTNESS defines how
+much the mask type darkens the screen.
+*/
+
+#if defined(CURVATURE)
+vec2 CURVATURE_DISTORTION = vec2(rg_pi_params.CURVATURE_X, rg_pi_params.CURVATURE_Y);
+// Barrel distortion shrinks the display area a bit, this will allow us to counteract that.
+vec2 barrelScale = 1.0 - (0.23 * CURVATURE_DISTORTION);
+
+vec2 Distort(vec2 coord)
+{
+//  coord *= screenScale; // not necessary in slang
+    coord -= vec2(0.5);
+    float rsq = coord.x * coord.x + coord.y * coord.y;
+    coord += coord * (CURVATURE_DISTORTION * rsq);
+    coord *= barrelScale;
+    if (abs(coord.x) >= 0.5 || abs(coord.y) >= 0.5)
+        coord = vec2(-1.0);     // If out of bounds, return an invalid value.
+    else
+    {
+        coord += vec2(0.5);
+//      coord /= screenScale; // not necessary in slang
+    }
+
+    return coord;
+}
+#endif
+
+float CalcScanLineWeight(float dist)
+{
+    return max(1.0-dist*dist*rg_pi_params.SCANLINE_WEIGHT, rg_pi_params.SCANLINE_GAP_BRIGHTNESS);
+}
+
+float CalcScanLine(float dy)
+{
+    float scanLineWeight = CalcScanLineWeight(dy);
+#if defined(MULTISAMPLE)
+    scanLineWeight += CalcScanLineWeight(dy - (rg_sizes.SourceSize.y * rg_sizes.OutputSize.w / 3.0));
+    scanLineWeight += CalcScanLineWeight(dy + (rg_sizes.SourceSize.y * rg_sizes.OutputSize.w / 3.0));
+    scanLineWeight *= 0.3333333;
+#endif
+    return scanLineWeight;
+}
+
+void rg_pi_main()
+{
+    vec2 texcoord = rg_uv;
+
+#if defined(CURVATURE)
+    texcoord = Distort(texcoord);
+    if (texcoord.x < 0.0) 
+    {
+        rg_color = vec4(0.0);
+        return;
+    }
+#endif
+
+    vec2 texcoordInPixels = texcoord * rg_sizes.SourceSize.xy;
+
+#if defined(SHARPER)
+    vec2 tempCoord       = floor(texcoordInPixels) + 0.5;
+    vec2 coord           = tempCoord * rg_sizes.SourceSize.zw;
+    vec2 deltas          = texcoordInPixels - tempCoord;
+    float scanLineWeight = CalcScanLine(deltas.y);
+    
+    vec2 signs = sign(deltas);
+    
+    deltas   = abs(deltas) * 2.0;
+    deltas.x = deltas.x * deltas.x;
+    deltas.y = deltas.y * deltas.y * deltas.y;
+    deltas  *= 0.5 * rg_sizes.SourceSize.zw * signs;
+
+    vec2 tc = coord + deltas;
+#else
+    float tempCoord       = floor(texcoordInPixels.y) + 0.5;
+    float coord           = tempCoord * rg_sizes.SourceSize.w;
+    float deltas          = texcoordInPixels.y - tempCoord;
+    float scanLineWeight  = CalcScanLine(deltas);
+    
+    float signs = sign(deltas);
+    
+    deltas   = abs(deltas) * 2.0;
+    deltas   = deltas * deltas * deltas;
+    deltas  *= 0.5 * rg_sizes.SourceSize.w * signs;
+
+    vec2 tc = vec2(texcoord.x, coord + deltas);
+#endif
+
+    vec3 colour = rg_texture_linear( tc).rgb;
+
+#if defined(SCANLINES)
+
+
+#if defined(GAMMA) && defined(FAKE_GAMMA)
+    colour = colour * colour;
+#elif defined(GAMMA)
+    colour = pow(colour, vec3(rg_pi_params.INPUT_GAMMA));
+#endif
+    
+    /* Apply scanlines */
+    scanLineWeight *= rg_pi_params.BLOOM_FACTOR;
+    colour *= scanLineWeight;
+
+#if defined(GAMMA) && defined(FAKE_GAMMA)
+    colour = sqrt(colour);
+#elif defined(GAMMA)
+    colour = pow(colour, vec3(1.0/rg_pi_params.OUTPUT_GAMMA));
+#endif
+
+
+#endif /* SCANLINES */
+
+#if MASK_TYPE == 1
+    float whichMask = fract((rg_uv.x * rg_sizes.OutputSize.x) * 0.5);
+    vec3 mask       = vec3(1.0);
+
+    if (whichMask < 0.5) mask.rb = vec2(rg_pi_params.MASK_BRIGHTNESS);
+    else                 mask.g  = rg_pi_params.MASK_BRIGHTNESS;
+
+    colour *= mask;
+#elif MASK_TYPE == 2
+    float whichMask = fract((rg_uv.x * rg_sizes.OutputSize.x)  * 0.3333333);
+    vec3 mask       = vec3(rg_pi_params.MASK_BRIGHTNESS);
+    
+    if      (whichMask < 0.3333333) mask.r = 1.0;
+    else if (whichMask < 0.6666666) mask.g = 1.0;
+    else                            mask.b = 1.0;
+
+    colour *= mask;
+#endif
+
+    rg_color = vec4(colour, 1.0);
+}
+
+void rg_pi_init(){rg_pi_params.CURVATURE_X=0.100000000;rg_pi_params.CURVATURE_Y=0.150000000;rg_pi_params.MASK_BRIGHTNESS=0.700000000;rg_pi_params.SCANLINE_WEIGHT=6.000000000;rg_pi_params.SCANLINE_GAP_BRIGHTNESS=0.120000000;rg_pi_params.BLOOM_FACTOR=1.500000000;rg_pi_params.INPUT_GAMMA=2.400000000;rg_pi_params.OUTPUT_GAMMA=2.200000000;}
+#undef MASK_TYPE
+#undef SCANLINES
+#undef MULTISAMPLE
+
+// Curvature computed once for the reference image; same coefficients passed to Lottes.
+vec2 curveUV(vec2 uv,vec2 warp){vec2 d=uv*2.0-1.0;return (d*vec2(1.0+d.y*d.y*warp.x,1.0+d.x*d.x*warp.y)+1.0)*0.5;}
+float scanBeam(float y,float scale){float a=3.14159265/max(scale,0.01);return clamp(0.5+0.5*cos(6.2831853*(y-0.5))*sin(a)/max(a,0.0001),0.0,1.0);}
+vec3 maskRGB(vec2 physical,bool stagger){uint cell=(uint(floor(physical.x))+(stagger?uint(floor(physical.y/2.0))%2u:0u))%3u;return cell==0u?vec3(1,.77,.77):cell==1u?vec3(.77,1,.77):vec3(.77,.77,1);}
+vec3 fallbackCRT(vec2 uv,vec2 physical){
+ vec2 q=uv*vec2(p.vw,p.sh);vec3 c=filtered(q);float scale=float(p.rh)/gridSize().y,sx=float(p.rw)/gridSize().x;
+ float depth=(rg_selected_mode()==1u||rg_selected_mode()==7u||rg_selected_mode()==8u?0.17:0.32)*smoothstep(1.8,3.8,scale);float scan=1.0-depth*(1.0-scanBeam(uv.y*gridSize().y,scale));
+ float amount=(rg_selected_mode()==1u||rg_selected_mode()==8u?0.0:smoothstep(2.8,5.0,sx));
+ if(rg_selected_mode()==6u){vec3 glow=(filtered(q+vec2(1,0))+filtered(q-vec2(1,0))+filtered(q+vec2(0,1))+filtered(q-vec2(0,1)))*0.25;c=mix(c,glow,0.23)+max(glow-c,vec3(0))*0.22;}
+ return clamp(c*scan*mix(vec3(1),maskRGB(physical,rg_selected_mode()==4u),amount)*1.12,0.0,1.0);
+}
+// Native video alternatives, not named as upstream Slang shaders.
+vec3 analogSignal(vec2 uv,bool composite){
+ vec2 q=uv*vec2(p.vw,p.sh);float g=gridScale();vec3 c=filtered(q);vec3 a=filtered(q-vec2(g,0)),b=filtered(q+vec2(g,0));
+ vec3 aa=filtered(q-vec2(2*g,0)),bb=filtered(q+vec2(2*g,0));vec3 chroma=(aa+bb)*0.12+(a+b)*0.23+c*0.30;
+ const vec3 luma=vec3(0.299,0.587,0.114);float y=dot(c,luma);if(composite)y=dot(c*0.64+(a+b)*0.18,luma);
+ vec3 outc=vec3(y)+mix(c-vec3(dot(c,luma)),chroma-vec3(dot(chroma,luma)),composite?0.9:0.43);
+ float scale=float(p.rh)/gridSize().y;float beam=scanBeam(uv.y*gridSize().y,scale);return clamp(outc*(1.0-0.21*smoothstep(1.8,3.8,scale)*(1.0-beam))*1.07,0.0,1.0);
+}
+void main(){
+ uvec2 xy=gl_GlobalInvocationID.xy;if(xy.x>=p.width||xy.y>=p.height)return;uint i=xy.y*p.width+xy.x;
+ if(p.rw==0u||p.rh==0u||p.vw==0u||p.sh==0u||xy.x<p.rx||xy.y<p.ry||xy.x>=p.rx+p.rw||xy.y>=p.ry+p.rh){dst.pixels[i]=0xff000000u;return;}
+ vec2 physical=vec2(xy-uvec2(p.rx,p.ry))+0.5;
+ vec2 uv=physical/vec2(p.rw,p.rh);float s=clamp(float(p.strength)/100.0,0.0,1.0);
+ vec2 warp=vec2(0.031,0.041)*s;
+#ifdef RG_HAS_LOTTES
+ if(rg_selected_mode()==5u){rg_lottes_init();warp=vec2(rg_lottes_params.warpX,rg_lottes_params.warpY)*s;}
+#endif
+ vec2 sourceUV=rg_selected_mode()==5u?curveUV(uv,warp):uv;
+ if(outsideUV(sourceUV)){dst.pixels[i]=0xff000000u;return;}
+ vec3 base=samplePixel(ivec2(floor(sourceUV*vec2(p.vw,p.sh))));
+ if(s<=0.0||rg_selected_mode()==0u){dst.pixels[i]=packColor(base);return;}
+ vec2 inSize=gridSize(),outSize=vec2(p.rw,p.rh);rg_phase=gridScale()>1.0?(fract(sourceUV*inSize)-0.5)/inSize:vec2(0);rg_sizes.SourceSize=vec4(inSize,1.0/inSize);rg_sizes.OriginalSize=rg_sizes.SourceSize;rg_sizes.OutputSize=vec4(outSize,1.0/outSize);rg_uv=uv;
+ float sy=outSize.y/inSize.y,sx=outSize.x/inSize.x;
+ vec3 c;bool used=false;
+#ifdef RG_HAS_EASY
+ if(rg_selected_mode()==1u||rg_selected_mode()==3u){rg_easy_init();rg_easy_params.SCANLINE_STRENGTH*=smoothstep(2.0,4.0,sy);rg_easy_params.MASK_STRENGTH*=smoothstep(2.5,4.0,sx);if(rg_selected_mode()==1u){rg_easy_params.SCANLINE_STRENGTH*=0.6;rg_easy_params.MASK_STRENGTH*=0.5;}rg_easy_main();c=rg_color.rgb;used=true;}
+#endif
+#ifdef RG_HAS_LOTTES
+ if(rg_selected_mode()==2u||rg_selected_mode()==4u||rg_selected_mode()==5u){rg_lottes_init();rg_lottes_params.shadowMask=rg_selected_mode()==4u?3.0:2.0;rg_lottes_params.warpX=rg_selected_mode()==5u?warp.x:0.0;rg_lottes_params.warpY=rg_selected_mode()==5u?warp.y:0.0;rg_lottes_params.hardScan=mix(-2.0,rg_lottes_params.hardScan,smoothstep(2.0,4.0,sy));float m=smoothstep(2.5,4.0,sx);rg_lottes_params.maskDark=mix(1.0,rg_lottes_params.maskDark,m);rg_lottes_params.maskLight=mix(1.0,rg_lottes_params.maskLight,m);rg_lottes_main();c=rg_color.rgb;used=true;}
+#endif
+#ifdef RG_HAS_APERTURE
+ if(rg_selected_mode()==6u){rg_aperture_init();rg_aperture_params.MASK_STRENGTH*=smoothstep(2.5,4.0,sx);rg_aperture_main();c=mix(filtered(uv*vec2(p.vw,p.sh)),rg_color.rgb,smoothstep(1.5,3.5,sy));used=true;}
+#endif
+#ifdef RG_HAS_PI
+ if(rg_selected_mode()==7u){rg_pi_init();rg_pi_params.MASK_BRIGHTNESS=mix(1.0,rg_pi_params.MASK_BRIGHTNESS,smoothstep(2.5,4.0,sx));rg_pi_params.SCANLINE_WEIGHT*=smoothstep(1.5,3.5,sy);rg_pi_main();c=rg_color.rgb;used=true;}
+#endif
+#ifdef RG_HAS_MINI
+ if(rg_selected_mode()==8u){rg_mini_init();rg_mini_params.INTENSITY*=smoothstep(2.0,4.0,sy);rg_mini_params.BRIGHTBOOST*=smoothstep(2.0,4.0,sy);rg_mini_main();c=rg_color.rgb;used=true;}
+#endif
+ if(rg_selected_mode()==9u||rg_selected_mode()==10u){c=analogSignal(uv,rg_selected_mode()==9u);used=true;}
+ if(rg_selected_mode()==11u){float beam=scanBeam(uv.y*inSize.y,sy);c=base*(1.0-0.38*smoothstep(1.8,3.8,sy)*(1.0-beam));used=true;}
+ if(!used)c=fallbackCRT(sourceUV,physical);
+ dst.pixels[i]=packColor(mix(base,clamp(c,0.0,1.0),s));
+}

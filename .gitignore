@@ -1,0 +1,11 @@
+/private/
+/roms/*.zip
+/native_saves/
+/native_settings.ini
+/diagnostics/
+/reports/
+__pycache__/
+*.pyc
+*.o
+*.exe
+RAPPORT*.zip

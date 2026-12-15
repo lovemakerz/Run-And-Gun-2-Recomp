@@ -1,0 +1,70 @@
+MAME reference and adapted component notices:
+GX type4/scanline/DMA reference: R. Belmont, Acho A. Tang and MAME contributors.
+CCU hardware-register descriptions reviewed in k053252.cpp, Angelo Salese (LGPL-2.1+); that source file is not bundled or linked into this native runtime.
+68000 base-cycle timing records: Copyright Karl Stenerud; BSD-3-Clause.
+TMS57002, K054539: Copyright Olivier Galibert.
+K056832: Copyright David Haywood.
+K056800: Copyright Ville Linde.
+EEPROM reference: Copyright Aaron Giles.
+Konami GX reference: R. Belmont, Acho A. Tang, Phil Stroffolino, Olivier Galibert.
+Original reference files retain their individual copyright notices.
+
+BSD 3-Clause License
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
+IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
+TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+V0.2.5 GX PCM adaptation uses frozen V104 PCM helpers and the already bundled
+K054539 MAME 0.289 reference (Olivier Galibert, BSD-3-Clause).
+validation/validate_pcm_algorithm.py extracts its sample method for an isolated
+algorithm comparison; the shim is not a full MAME device or scheduler.
+Stream float/int conversion consulted: MAME sound.h, O. Galibert, Aaron Giles,
+BSD-3-Clause; serial scaling: tms57002.cpp, Olivier Galibert.
+Long-multiply flags/ordering were audited against MAME/Musashi m68k_in.lst;
+the adapter emits fixed arithmetic expressions at compile time.
+
+V0.2.6 native software video adaptation: K056832/K055673/K053936 and
+K055555/K054338 references, David Haywood, BSD-3-Clause; GX mixer references
+R. Belmont, Acho A. Tang, Phil Stroffolino and Olivier Galibert, BSD-3-Clause.
+The frozen V104 source-coordinate widening policy and waveOut host backend
+(audio_live_v071.h with audio_prefill_v055.h) are reused unchanged.
+The generic Windows launcher contains no translated game instructions.
+ROM-derived native executables and graphics are built into local private cache
+and are excluded from the shareable archive, alongside user ROM/BIOS files.
+
+V0.4.0: frozen V104 Vulkan/Slang backend and shader adapters reused.
+Single-pass shader source and generated compute source/SPIR-V are in gpu_v104.
+Original shader copyright and individual license notices are retained.
+EasyMode, CRT Pi, Aperture, Guest, Geom and Royale authors retain their rights;
+see each source header. GPL-2.0 text is in shaders_v104/licenses.
+Multipass presets and textures: libretro/slang-shaders commit
+88f2fe46f3f9c37d244bb1f1dd58e38bd4388934; exact dependencies in shaders_v104/presets.
+librashader 0.11.2 DLL reused byte-for-byte from V104. C headers are MIT;
+runtime licensing and source availability: shaders_v104/licenses and
+https://github.com/SnowflakePowered/librashader (MPL-2.0/GPL notices retained).
+Vulkan headers: Copyright The Khronos Group; bundled license in gpu_v104.
+No new game ROM, BIOS, emulator binary or downloaded runtime was added.

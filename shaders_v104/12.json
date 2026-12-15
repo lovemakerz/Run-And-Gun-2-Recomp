@@ -1,0 +1,17 @@
+{
+  "preset": "crt/crt-geom-deluxe.slangp",
+  "commit": "88f2fe46f3f9c37d244bb1f1dd58e38bd4388934",
+  "files": {
+    "crt/crt-geom-deluxe.slangp": "3a6c2200a4d35ea4f0150d9927cdf9e1ecef8ad19ada5bdbb85bd5e37c160bb3",
+    "crt/shaders/geom-deluxe/masks/delta_2_4x1_rgb.png": "cb1698d91f0eec82a6f75565a8e65a364251cf045ddc6d95f4fe8ca33b46b192",
+    "crt/shaders/geom-deluxe/masks/slot_2_5x4_bgr.png": "e5f5ff39af0347fc8165e5d08f68aae6d5e6c340e5ea5ce644e9d5e8c78ee08a",
+    "crt/shaders/geom-deluxe/masks/aperture_2_4_rgb.png": "b1bc1c4393d66299d4f44f5b5fc416396563cf02828ccf02b298b9d114c8e58b",
+    "crt/shaders/geom-deluxe/crt-geom-deluxe.slang": "8decc17f567a87e01a70dde087b2725c475c9dc5576503dedc08a235f41959aa",
+    "include/subpixel_masks.h": "540385326e9f4bb0aedd4e669f59dd7ce947b1232ea3fc6b9ca6b685aac6c22c",
+    "crt/shaders/geom-deluxe/geom-deluxe-params.inc": "db24b38923845ad5374a2d89aba57382184e311a314c8242509d1cb71df3fc59",
+    "crt/shaders/geom-deluxe/gaussy.slang": "e14237098aa4cc2009dac4bad851f3b6c1399f955c598946355d7d5d46ed2950",
+    "crt/shaders/geom-deluxe/gaussx.slang": "715ecab26c9dcd3f3c91a1b62391288effb062e5b52ead706fc81c5532afd2a4",
+    "crt/shaders/geom-deluxe/phosphor_update.slang": "8ca471fe5f29bae518d8a63ba65bac4f4639dedd6c378a08619a45b98d2b24b2",
+    "crt/shaders/geom-deluxe/phosphor_apply.slang": "c2d8cbc03f25ce55ad91d35ffc953b95b5c72878a31899a599f2bc80b6704a89"
+  }
+}

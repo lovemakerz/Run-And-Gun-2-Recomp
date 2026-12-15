@@ -1,0 +1,8 @@
+/* Exact pure ALU helpers from V104 runtime_v081.h. */
+static uint32_t mask(unsigned n){return n==4?UINT32_MAX:(1u<<(8*n))-1u;}
+static void nz(uint32_t v,unsigned n){v&=mask(n);sr=(sr&~15u)|(v==0?4u:0u)|(v&(1u<<(8*n-1))?8u:0u);}
+/* ALU flags: X N Z V C, CMP preserves X. */
+static inline uint32_t alu_sub(uint32_t x,uint32_t y,unsigned n,int extend){uint32_t m=mask(n),sign=1u<<(8*n-1);x&=m;y&=m;uint32_t r=(x-y)&m;unsigned c=y>x,v=!!((x^y)&(x^r)&sign);nz(r,n);sr|=c|(v<<1);if(extend)sr=(sr&~16u)|(c<<4);return r;}
+static inline uint32_t alu_add(uint32_t x,uint32_t y,unsigned n){uint32_t m=mask(n),sign=1u<<(8*n-1);x&=m;y&=m;uint64_t sum=(uint64_t)x+y;uint32_t r=(uint32_t)sum&m;unsigned c=sum>m,v=!!(~(x^y)&(x^r)&sign);nz(r,n);sr=(sr&~16u)|c|(v<<1)|(c<<4);return r;}
+static inline uint32_t shift_op(uint32_t x,unsigned n,unsigned count,unsigned kind,int left){uint32_t m=mask(n),sign=1u<<(8*n-1);x&=m;unsigned c=0,v=0,ex=!!(sr&16);for(unsigned i=0;i<count;i++){unsigned oldsign=!!(x&sign);c=left?oldsign:(x&1);unsigned in=kind==3?c:kind==2?ex:(!left&&kind==0?oldsign:0);x=left?((x<<1)|in)&m:(x>>1)|(in?sign:0);if(kind==0&&left&&oldsign!=!!(x&sign))v=1;if(kind!=3)ex=c;}nz(x,n);if(!count&&kind==2)c=ex;sr=(sr&~16u)|(ex<<4)|c|(v<<1);return x;}
+static int cond(unsigned c){unsigned n=!!(sr&8),z=!!(sr&4),v=!!(sr&2),k=!!(sr&1); switch(c){case 2:return !k&&!z;case 3:return k||z;case 4:return !k;case 5:return k;case 6:return !z;case 7:return z;case 8:return !v;case 9:return v;case 10:return !n;case 11:return n;case 12:return n==v;case 13:return n!=v;case 14:return !z&&n==v;case 15:return z||n!=v;default:return c==0;}}

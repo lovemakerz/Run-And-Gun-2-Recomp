@@ -1,0 +1,79 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0,std430) readonly buffer SourceBuffer { uint pixels[]; } src;
+layout(set=0,binding=1,std430) writeonly buffer Target { uint pixels[]; } dst;
+layout(push_constant) uniform Settings { uint width,height,sw,vw,sh,rx,ry,rw,rh,mode,strength,rgba,scale,grid; } p;
+layout(constant_id=0) const uint rg_shader_mode=0xffffffffu;
+uint rg_selected_mode(){return rg_shader_mode==0xffffffffu?p.mode:rg_shader_mode;}
+vec3 samplePixel(ivec2 q){q=clamp(q,ivec2(0),ivec2(int(p.vw)-1,int(p.sh)-1));uint c=src.pixels[uint(q.y)*p.sw+uint(q.x)];return vec3(float((c>>16)&255u),float((c>>8)&255u),float(c&255u))/255.0;}
+vec3 filtered(vec2 q){vec2 t=q-0.5;ivec2 b=ivec2(floor(t));vec2 f=fract(t);return mix(mix(samplePixel(b),samplePixel(b+ivec2(1,0)),f.x),mix(samplePixel(b+ivec2(0,1)),samplePixel(b+ivec2(1,1)),f.x),f.y);}
+uint packColor(vec3 c){uvec3 v=uvec3(round(clamp(c,0.0,1.0)*255.0));return 0xff000000u|(p.rgba!=0u?(v.b<<16)|(v.g<<8)|v.r:(v.r<<16)|(v.g<<8)|v.b);}
+bool outsideUV(vec2 uv){return any(lessThan(uv,vec2(0)))||any(greaterThanEqual(uv,vec2(1)));}
+struct RGSizes {vec4 OutputSize;vec4 OriginalSize;vec4 SourceSize;};
+RGSizes rg_sizes;vec2 rg_uv;vec4 rg_color;
+// The Slang virtual source lattice and the actual HD texture are independent.
+float gridScale(){return p.grid==0u?float(max(p.scale,1u)):1.0;}
+vec2 gridSize(){return vec2(p.vw,p.sh)/gridScale();}
+vec2 rg_phase;
+// Shift only virtual texel-centre taps, not continuous texture coordinates.
+// This keeps the subpixel HD detail instead of reconstructing a low-res image.
+vec2 detailUV(vec2 uv){if(gridScale()<=1.0)return uv;vec2 d=abs(fract(uv*gridSize())-0.5);return uv+rg_phase*(vec2(1)-step(vec2(0.002),d));}
+vec4 rg_texture(vec2 uv){return vec4(samplePixel(ivec2(floor(detailUV(uv)*vec2(p.vw,p.sh)))),1.0);}
+vec4 rg_texture_black(vec2 uv){if(outsideUV(detailUV(uv)))return vec4(0,0,0,1);return rg_texture(uv);}
+vec4 rg_texture_linear(vec2 uv){return vec4(filtered(detailUV(uv)*vec2(p.vw,p.sh)),1.0);}
+// RG_SLANG_INSERT
+// Curvature computed once for the reference image; same coefficients passed to Lottes.
+vec2 curveUV(vec2 uv,vec2 warp){vec2 d=uv*2.0-1.0;return (d*vec2(1.0+d.y*d.y*warp.x,1.0+d.x*d.x*warp.y)+1.0)*0.5;}
+float scanBeam(float y,float scale){float a=3.14159265/max(scale,0.01);return clamp(0.5+0.5*cos(6.2831853*(y-0.5))*sin(a)/max(a,0.0001),0.0,1.0);}
+vec3 maskRGB(vec2 physical,bool stagger){uint cell=(uint(floor(physical.x))+(stagger?uint(floor(physical.y/2.0))%2u:0u))%3u;return cell==0u?vec3(1,.77,.77):cell==1u?vec3(.77,1,.77):vec3(.77,.77,1);}
+vec3 fallbackCRT(vec2 uv,vec2 physical){
+ vec2 q=uv*vec2(p.vw,p.sh);vec3 c=filtered(q);float scale=float(p.rh)/gridSize().y,sx=float(p.rw)/gridSize().x;
+ float depth=(rg_selected_mode()==1u||rg_selected_mode()==7u||rg_selected_mode()==8u?0.17:0.32)*smoothstep(1.8,3.8,scale);float scan=1.0-depth*(1.0-scanBeam(uv.y*gridSize().y,scale));
+ float amount=(rg_selected_mode()==1u||rg_selected_mode()==8u?0.0:smoothstep(2.8,5.0,sx));
+ if(rg_selected_mode()==6u){vec3 glow=(filtered(q+vec2(1,0))+filtered(q-vec2(1,0))+filtered(q+vec2(0,1))+filtered(q-vec2(0,1)))*0.25;c=mix(c,glow,0.23)+max(glow-c,vec3(0))*0.22;}
+ return clamp(c*scan*mix(vec3(1),maskRGB(physical,rg_selected_mode()==4u),amount)*1.12,0.0,1.0);
+}
+// Native video alternatives, not named as upstream Slang shaders.
+vec3 analogSignal(vec2 uv,bool composite){
+ vec2 q=uv*vec2(p.vw,p.sh);float g=gridScale();vec3 c=filtered(q);vec3 a=filtered(q-vec2(g,0)),b=filtered(q+vec2(g,0));
+ vec3 aa=filtered(q-vec2(2*g,0)),bb=filtered(q+vec2(2*g,0));vec3 chroma=(aa+bb)*0.12+(a+b)*0.23+c*0.30;
+ const vec3 luma=vec3(0.299,0.587,0.114);float y=dot(c,luma);if(composite)y=dot(c*0.64+(a+b)*0.18,luma);
+ vec3 outc=vec3(y)+mix(c-vec3(dot(c,luma)),chroma-vec3(dot(chroma,luma)),composite?0.9:0.43);
+ float scale=float(p.rh)/gridSize().y;float beam=scanBeam(uv.y*gridSize().y,scale);return clamp(outc*(1.0-0.21*smoothstep(1.8,3.8,scale)*(1.0-beam))*1.07,0.0,1.0);
+}
+void main(){
+ uvec2 xy=gl_GlobalInvocationID.xy;if(xy.x>=p.width||xy.y>=p.height)return;uint i=xy.y*p.width+xy.x;
+ if(p.rw==0u||p.rh==0u||p.vw==0u||p.sh==0u||xy.x<p.rx||xy.y<p.ry||xy.x>=p.rx+p.rw||xy.y>=p.ry+p.rh){dst.pixels[i]=0xff000000u;return;}
+ vec2 physical=vec2(xy-uvec2(p.rx,p.ry))+0.5;
+ vec2 uv=physical/vec2(p.rw,p.rh);float s=clamp(float(p.strength)/100.0,0.0,1.0);
+ vec2 warp=vec2(0.031,0.041)*s;
+#ifdef RG_HAS_LOTTES
+ if(rg_selected_mode()==5u){rg_lottes_init();warp=vec2(rg_lottes_params.warpX,rg_lottes_params.warpY)*s;}
+#endif
+ vec2 sourceUV=rg_selected_mode()==5u?curveUV(uv,warp):uv;
+ if(outsideUV(sourceUV)){dst.pixels[i]=0xff000000u;return;}
+ vec3 base=samplePixel(ivec2(floor(sourceUV*vec2(p.vw,p.sh))));
+ if(s<=0.0||rg_selected_mode()==0u){dst.pixels[i]=packColor(base);return;}
+ vec2 inSize=gridSize(),outSize=vec2(p.rw,p.rh);rg_phase=gridScale()>1.0?(fract(sourceUV*inSize)-0.5)/inSize:vec2(0);rg_sizes.SourceSize=vec4(inSize,1.0/inSize);rg_sizes.OriginalSize=rg_sizes.SourceSize;rg_sizes.OutputSize=vec4(outSize,1.0/outSize);rg_uv=uv;
+ float sy=outSize.y/inSize.y,sx=outSize.x/inSize.x;
+ vec3 c;bool used=false;
+#ifdef RG_HAS_EASY
+ if(rg_selected_mode()==1u||rg_selected_mode()==3u){rg_easy_init();rg_easy_params.SCANLINE_STRENGTH*=smoothstep(2.0,4.0,sy);rg_easy_params.MASK_STRENGTH*=smoothstep(2.5,4.0,sx);if(rg_selected_mode()==1u){rg_easy_params.SCANLINE_STRENGTH*=0.6;rg_easy_params.MASK_STRENGTH*=0.5;}rg_easy_main();c=rg_color.rgb;used=true;}
+#endif
+#ifdef RG_HAS_LOTTES
+ if(rg_selected_mode()==2u||rg_selected_mode()==4u||rg_selected_mode()==5u){rg_lottes_init();rg_lottes_params.shadowMask=rg_selected_mode()==4u?3.0:2.0;rg_lottes_params.warpX=rg_selected_mode()==5u?warp.x:0.0;rg_lottes_params.warpY=rg_selected_mode()==5u?warp.y:0.0;rg_lottes_params.hardScan=mix(-2.0,rg_lottes_params.hardScan,smoothstep(2.0,4.0,sy));float m=smoothstep(2.5,4.0,sx);rg_lottes_params.maskDark=mix(1.0,rg_lottes_params.maskDark,m);rg_lottes_params.maskLight=mix(1.0,rg_lottes_params.maskLight,m);rg_lottes_main();c=rg_color.rgb;used=true;}
+#endif
+#ifdef RG_HAS_APERTURE
+ if(rg_selected_mode()==6u){rg_aperture_init();rg_aperture_params.MASK_STRENGTH*=smoothstep(2.5,4.0,sx);rg_aperture_main();c=mix(filtered(uv*vec2(p.vw,p.sh)),rg_color.rgb,smoothstep(1.5,3.5,sy));used=true;}
+#endif
+#ifdef RG_HAS_PI
+ if(rg_selected_mode()==7u){rg_pi_init();rg_pi_params.MASK_BRIGHTNESS=mix(1.0,rg_pi_params.MASK_BRIGHTNESS,smoothstep(2.5,4.0,sx));rg_pi_params.SCANLINE_WEIGHT*=smoothstep(1.5,3.5,sy);rg_pi_main();c=rg_color.rgb;used=true;}
+#endif
+#ifdef RG_HAS_MINI
+ if(rg_selected_mode()==8u){rg_mini_init();rg_mini_params.INTENSITY*=smoothstep(2.0,4.0,sy);rg_mini_params.BRIGHTBOOST*=smoothstep(2.0,4.0,sy);rg_mini_main();c=rg_color.rgb;used=true;}
+#endif
+ if(rg_selected_mode()==9u||rg_selected_mode()==10u){c=analogSignal(uv,rg_selected_mode()==9u);used=true;}
+ if(rg_selected_mode()==11u){float beam=scanBeam(uv.y*inSize.y,sy);c=base*(1.0-0.38*smoothstep(1.8,3.8,sy)*(1.0-beam));used=true;}
+ if(!used)c=fallbackCRT(sourceUV,physical);
+ dst.pixels[i]=packColor(mix(base,clamp(c,0.0,1.0),s));
+}

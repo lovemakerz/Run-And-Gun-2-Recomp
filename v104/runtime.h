@@ -1,0 +1,50 @@
+/* Partial board memory model; no timing, sound or graphics; experimental read-only EEPROM. */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "eeprom.h"
+static Eeprom eeprom;
+static unsigned dsw_reads;
+static unsigned ee_check_seen;
+static uint32_t d[8],a[8],sr=0x2700,pc,steps,writes,reads,ramwrites,devicewrites,unique;
+static unsigned char visited[0x300000/2];
+static unsigned char rom[0x300000],ram[0x20000],sys[32],ccu[32],sprite[2][0x2000],ttl[2][0x2000],palette[2][0x800],roz[2][0x10000],line[0x800],objreg[16],objctrl[8],rozctrl[32],sound[32];
+static unsigned bank;
+static uint32_t mask(unsigned n){return n==4?UINT32_MAX:(1u<<(8*n))-1u;}
+static void nz(uint32_t v,unsigned n){v&=mask(n);sr=(sr&~15u)|(v==0?4u:0u)|(v&(1u<<(8*n-1))?8u:0u);}
+/* ALU flags: X N Z V C, CMP preserves X. */
+static inline uint32_t alu_sub(uint32_t x,uint32_t y,unsigned n,int extend){uint32_t m=mask(n),sign=1u<<(8*n-1);x&=m;y&=m;uint32_t r=(x-y)&m;unsigned c=y>x,v=!!((x^y)&(x^r)&sign);nz(r,n);sr|=c|(v<<1);if(extend)sr=(sr&~16u)|(c<<4);return r;}
+static inline uint32_t alu_add(uint32_t x,uint32_t y,unsigned n){uint32_t m=mask(n),sign=1u<<(8*n-1);x&=m;y&=m;uint64_t sum=(uint64_t)x+y;uint32_t r=(uint32_t)sum&m;unsigned c=sum>m,v=!!(~(x^y)&(x^r)&sign);nz(r,n);sr=(sr&~16u)|c|(v<<1)|(c<<4);return r;}
+static inline uint32_t shift_op(uint32_t x,unsigned n,unsigned count,unsigned kind,int left){uint32_t m=mask(n),sign=1u<<(8*n-1);x&=m;unsigned c=0,v=0,ex=!!(sr&16);for(unsigned i=0;i<count;i++){unsigned oldsign=!!(x&sign);c=left?oldsign:(x&1);unsigned in=kind==3?c:kind==2?ex:(!left&&kind==0?oldsign:0);x=left?((x<<1)|in)&m:(x>>1)|(in?sign:0);if(kind==0&&left&&oldsign!=!!(x&sign))v=1;if(kind!=3)ex=c;}nz(x,n);if(!count&&kind==2)c=ex;sr=(sr&~16u)|(ex<<4)|c|(v<<1);return x;}
+static int cond(unsigned c){unsigned n=!!(sr&8),z=!!(sr&4),v=!!(sr&2),k=!!(sr&1); switch(c){case 2:return !k&&!z;case 3:return k||z;case 4:return !k;case 5:return k;case 6:return !z;case 7:return z;case 8:return !v;case 9:return v;case 10:return !n;case 11:return n;case 12:return n==v;case 13:return n!=v;case 14:return !z&&n==v;case 15:return z||n!=v;default:return c==0;}}
+static _Noreturn void stop(const char *reason){printf("STOP PC=%06x STEPS=%u WRITES=%u READS=%u RAM_WRITES=%u DEVICE_WRITES=%u UNIQUE=%u D0=%08x SR=%04x A0=%08x SP=%08x REASON=%s\n",pc,steps,writes,reads,ramwrites,devicewrites,unique,d[0],sr,a[0],a[7],reason);printf("EEPROM commands=%u reads=%u DSW_reads=%u\n",eeprom.commands,eeprom.reads,dsw_reads);exit(3);}
+static void tick(uint32_t p){pc=p;if(steps>=20000000u)stop("step budget");steps++;int first=p<sizeof rom && !visited[p/2];if(first){visited[p/2]=1;unique++;}if(p==0x25884&&!ee_check_seen++){printf("EEPROM_DIAGNOSTIC D0=%08x D5=%08x A3=%08x\n",d[0],d[5],a[3]);}if(first&&(p==0x772||p==0x259f2))printf("CHECKPOINT PC=%06x STEPS_BEFORE=%u D0=%08x SR=%04x A0=%08x SP=%08x WRITES=%u\n",p,steps-1,d[0],sr,a[0],a[7],writes);}
+static int load_rom(const char *p){FILE *f=fopen(p,"rb"); if(!f)return 0;size_t n=fread(rom,1,sizeof rom,f);int extra=fgetc(f);fclose(f);return n==sizeof rom && extra==EOF;}
+static unsigned char *region(uint32_t x,int wr){
+ if(x<sizeof rom && !wr)return rom+x;
+ if(x>=0x380000&&x<0x3a0000)return ram+(x-0x380000);
+ if(x>=0x480000&&x<0x480020)return sys+(x-0x480000);
+ if(x>=0x4c0000&&x<0x4c0020&&wr)return ccu+(x-0x4c0000);
+ if(x>=0x300000&&x<0x300800)return palette[bank^1]+(x-0x300000);
+ if(x>=0x600000&&x<0x602000)return sprite[bank]+(x-0x600000);
+ if(x>=0x740000&&x<0x742000)return ttl[bank^1]+(x-0x740000);
+ if(x>=0x6c0000&&x<0x6d0000)return roz[bank^1]+(x-0x6c0000);
+ if(x>=0x700000&&x<0x700800)return line+(x-0x700000);
+ if(wr&&x>=0x5c0010&&x<0x5c0020)return objreg+(x-0x5c0010);
+ if(wr&&x>=0x640000&&x<0x640008)return objctrl+(x-0x640000);
+ if(wr&&x>=0x680000&&x<0x680020)return rozctrl+(x-0x680000);
+ if(wr&&x>=0x580000&&x<0x580020)return sound+(x-0x580000);
+ return NULL;
+}
+static uint32_t bus_read(uint32_t x,unsigned n){x&=0xffffff;reads++;if(n>1&&(x&1))stop("unaligned read");
+ uint32_t v=0;for(unsigned i=0;i<n;i++){unsigned y=x+i;unsigned byte;
+ if(y==0x480007){byte=0x8c|ee_status(&eeprom);dsw_reads++;if(dsw_reads<=8)printf("DSW PC=%06x VALUE=%02x\n",pc,byte);}
+ else if(y>=0x480000&&y<0x480004)byte=0xff; /* idle controls */
+ else if(y==0x480005)byte=0xff; /* idle coins/services */
+ else if(y==0x480004){if(!(sys[8]&0x10))stop("field timing not modelled");byte=0x0e;}
+ else {unsigned char *p=region(y,0);if(!p){printf("UNMODELLED_READ %06x %u\n",x,n);stop("unmodelled read");}byte=*p;}v=(v<<8)|byte;}return v;}
+static void bus_write(uint32_t x,uint32_t v,unsigned n){x&=0xffffff;writes++;if(n>1&&(x&1))stop("unaligned write");
+ if(x>=0x380000&&x<0x3a0000)ramwrites++;else {devicewrites++;if(devicewrites==81)puts("DEVICE trace capped at 80 entries; counters continue");if(devicewrites<=80)printf("DEVICE %06x %u %08x\n",x,n,v&mask(n));}
+ if(x==0x7c0000||x==0x540000)return; /* watchdog and sound IRQ only observed */
+ for(unsigned i=0;i<n;i++){unsigned char *p=region(x+i,1);if(!p){printf("UNMODELLED_WRITE %06x %u\n",x,n);stop("unmodelled write");}*p=(unsigned char)(v>>(8*(n-1-i)));if(x+i==0x480009){bank=(*p>>7)&1u;if(!ee_pins(&eeprom,*p)){printf("EEPROM_UNMODELLED_COMMAND %03x\n",eeprom.acc);stop("EEPROM mutation or special command");}}}
+}

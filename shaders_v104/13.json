@@ -1,0 +1,22 @@
+{
+  "preset": "crt/crt-guest-advanced.slangp",
+  "commit": "88f2fe46f3f9c37d244bb1f1dd58e38bd4388934",
+  "files": {
+    "crt/crt-guest-advanced.slangp": "eb597473e15639e9dec4f11a18d4a789f5f901e9368816d4e5114b09b51c2d19",
+    "crt/shaders/guest/advanced/lut/ntsc-lut.png": "a23ae9d27d6d5f9073d4a84678187f54758b329387c47686294ea979dcde6d03",
+    "crt/shaders/guest/advanced/lut/nec-lut.png": "86ec3d2e21138845cb73500e915425582b991e173a4149fa192a62d798382b59",
+    "crt/shaders/guest/advanced/lut/inv-trinitron-lut.png": "2acb6633e4dede7f36e3e62b7aa9d0ed76ecfbc5cb7ed7f3f8813dddec0e9145",
+    "crt/shaders/guest/advanced/lut/trinitron-lut.png": "bcc8c237eb39ed2a632554959cb4c5e0dd52b59a4922745b46b7525fc6b6b61a",
+    "crt/shaders/guest/advanced/deconvergence.slang": "0a94521bfe23ee6c2bd67986260d7671619258e0975689e98be565cbad0e11c5",
+    "crt/shaders/guest/advanced/crt-guest-advanced.slang": "713bf7cee57c41ebf54d6d4f9bd153715e5ef315cc313b9521e1220fc4f48320",
+    "crt/shaders/guest/advanced/bloom_vertical.slang": "e7992b156937ce826572ae72e7e379d4e548b1de8315d82c4de625ba5f9e8b6b",
+    "crt/shaders/guest/advanced/bloom_horizontal.slang": "a5ab3547d19990144bf3e0e80abcc7dc8a541cb1ca80ec44a9464c3307cb7972",
+    "crt/shaders/guest/advanced/gaussian_vertical.slang": "869e6d0eb1b630ab8e5b3ff9868df3cf9a7a6ba33d768dcc9ecc0ea93b36b359",
+    "crt/shaders/guest/advanced/gaussian_horizontal.slang": "31c3999ac5b0f6dd784039a22ab3da3c56cd2141eeaedf7b3821c831556e9e53",
+    "crt/shaders/guest/advanced/linearize.slang": "a17af1c157c730583e11a9306d737a60eb80a880ed1edc51c3b5aa29155d7e39",
+    "crt/shaders/guest/advanced/avg-lum.slang": "a486df346043dc4d5d21b38b6f364b7a5f0b430e4a8220869a6adeb6ae9e7328",
+    "crt/shaders/guest/advanced/pre-shaders-afterglow.slang": "1c4e57ff95acc881d761d95196fce8e3000701750868187907c4cffad5c6d4b7",
+    "crt/shaders/guest/advanced/afterglow0.slang": "7a53266418477402d00ae20848142fc5db795befc25e5870edcb03b28d0dbafd",
+    "crt/shaders/guest/advanced/stock.slang": "fa7d346e3706a351aa77dc8e77bd049b8bfde635baf4376fedcf81f38d9a4008"
+  }
+}
