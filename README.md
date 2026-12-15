@@ -2,8 +2,10 @@
 
 **Recomp by LoVeMaKeRz** · Windows x64 · Konami GX
 
+**Original Style 16/9**
 ![16:9](docs/1.png)
 
+**HD 16/9**
 ![16/9 HD](docs/2.png)
 
 ## Français
