@@ -2,14 +2,14 @@
 import os,subprocess,tempfile,unittest
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
-CC=Path('C:/msys64/ucrt64/bin/gcc.exe')
+CC=(Path('C:/msys64/ucrt64/bin/gcc.exe') if os.name=='nt' else Path('/usr/bin/gcc'))
 ENV=dict(os.environ,PATH=str(CC.parent)+os.pathsep+os.environ.get('PATH',''))
 class PCMSerialTests(unittest.TestCase):
  def execute(self,body):
   source='#include <assert.h>\n#include "gx_pcm_serial.h"\nstatic PCM p[2];static GXPCMSerial s;static GXDSP d;static uint8_t rom[256];static float dry[4];\nint main(void){gx_pcm_serial_init(&s);'+body+'return 0;}'
   with tempfile.TemporaryDirectory(dir=ROOT/'private') as folder:
    path=Path(folder);(path/'test.c').write_text(source)
-   build=subprocess.run([str(CC),'-std=c11','-O1','-Wall','-Wextra','-Werror','-I',str(ROOT/'src'),str(path/'test.c'),'-o',str(path/'test.exe')],env=ENV,capture_output=True)
+   build=subprocess.run([str(CC),'-std=c11','-O1','-Wall','-Wextra','-Werror','-I',str(ROOT/'src'),str(path/'test.c'),'-lm','-o',str(path/'test.exe')],env=ENV,capture_output=True)
    self.assertEqual(build.returncode,0,build.stderr.decode(errors='replace'))
    run=subprocess.run([str(path/'test.exe')],env=ENV,capture_output=True,timeout=10);self.assertEqual(run.returncode,0,run.stderr.decode(errors='replace'))
  def test_fraction_holds_current_sample_and_end_silences(self):

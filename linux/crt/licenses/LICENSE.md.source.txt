@@ -1,0 +1,2 @@
+https://raw.githubusercontent.com/SnowflakePowered/librashader/librashader-v0.11.2/LICENSE.md
+Source release: https://github.com/SnowflakePowered/librashader/releases/tag/librashader-v0.11.2

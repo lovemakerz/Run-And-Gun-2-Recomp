@@ -5,7 +5,7 @@ ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'src'))
 from translate_gx import GX020
 from translate_dsp import translate
 from cpu_timing import BASE_68000_CYCLES
-CC=Path('C:/msys64/ucrt64/bin/gcc.exe');ENV=dict(os.environ,PATH=str(CC.parent)+os.pathsep+os.environ.get('PATH',''))
+CC=(Path('C:/msys64/ucrt64/bin/gcc.exe') if os.name=='nt' else Path('/usr/bin/gcc'));ENV=dict(os.environ,PATH=str(CC.parent)+os.pathsep+os.environ.get('PATH',''))
 class Asm:
  def __init__(self):self.data=bytearray();self.labels={};self.fix=[]
  def emit(self,s):self.data.extend(bytes.fromhex(s))
@@ -36,7 +36,7 @@ class CooperativeTests(unittest.TestCase):
   '''
   with tempfile.TemporaryDirectory(dir=ROOT/'private') as folder:
    p=Path(folder);(p/'timer.c').write_text(source)
-   build=subprocess.run([str(CC),'-std=c11','-O1','-Wall','-Wextra','-Werror','-I',str(ROOT/'src'),str(p/'timer.c'),'-o',str(p/'timer.exe')],capture_output=True,env=ENV)
+   build=subprocess.run([str(CC),'-std=c11','-O1','-Wall','-Wextra','-Werror','-I',str(ROOT/'src'),str(p/'timer.c'),'-lm','-o',str(p/'timer.exe')],capture_output=True,env=ENV)
    self.assertEqual(build.returncode,0,build.stderr.decode(errors='replace'))
    run=subprocess.run([str(p/'timer.exe')],capture_output=True,env=ENV,timeout=10);self.assertEqual(run.returncode,0,run.stderr.decode(errors='replace'))
  def test_tile_ram_pages_mirrors_and_external_scroll_page(self):
@@ -55,7 +55,7 @@ class CooperativeTests(unittest.TestCase):
   '''
   with tempfile.TemporaryDirectory(dir=ROOT/'private') as folder:
    p=Path(folder);(p/'tile.c').write_text(source)
-   build=subprocess.run([str(CC),'-std=c11','-O1','-Wall','-Wextra','-Werror','-I',str(ROOT/'src'),str(p/'tile.c'),'-o',str(p/'tile.exe')],capture_output=True,env=ENV)
+   build=subprocess.run([str(CC),'-std=c11','-O1','-Wall','-Wextra','-Werror','-I',str(ROOT/'src'),str(p/'tile.c'),'-lm','-o',str(p/'tile.exe')],capture_output=True,env=ENV)
    self.assertEqual(build.returncode,0,build.stderr.decode(errors='replace'))
    run=subprocess.run([str(p/'tile.exe')],capture_output=True,env=ENV,timeout=10);self.assertEqual(run.returncode,0,run.stderr.decode(errors='replace'))
  def build_run(self,main,sound,handler=None,main_handler=None):
@@ -70,7 +70,7 @@ class CooperativeTests(unittest.TestCase):
     t=GX020(image,cpu);t.collect(seeds);self.assertFalse(t.unsupported,t.unsupported);t.emit_integrated(p/(cpu+'.c'));(p/(cpu+'.bin')).write_bytes(image)
    (p/'dsp.c').write_text(translate([0]*256)[0])
    (p/'samples.bin').write_bytes(bytes(0x400000));exe=p/'cooperative.exe'
-   build=subprocess.run([str(CC),'-std=c11','-O1','-Wall','-Wextra','-Werror','-Wno-unused-function','-I',str(ROOT/'src'),str(p/'main.c'),str(p/'sound.c'),str(p/'dsp.c'),str(ROOT/'src/gx_scheduler.c'),'-o',str(exe)],capture_output=True,env=ENV)
+   build=subprocess.run([str(CC),'-std=c11','-O1','-Wall','-Wextra','-Werror','-Wno-unused-function','-I',str(ROOT/'src'),str(p/'main.c'),str(p/'sound.c'),str(p/'dsp.c'),str(ROOT/'src/gx_scheduler.c'),'-lm','-o',str(exe)],capture_output=True,env=ENV)
    self.assertEqual(build.returncode,0,build.stderr.decode(errors='replace'))
    run=subprocess.run([str(exe),str(p/'main.bin'),str(p/'sound.bin'),str(p/'samples.bin'),'3000'],env=ENV,capture_output=True,text=True,timeout=10)
    self.assertEqual(run.returncode,0,run.stdout+run.stderr);return run.stdout
@@ -126,6 +126,6 @@ class CooperativeTests(unittest.TestCase):
   '''
   with tempfile.TemporaryDirectory(dir=ROOT/'private') as folder:
    p=Path(folder);(p/'protocol.c').write_text(source)
-   subprocess.run([str(CC),'-std=c11','-O2','-Wall','-Wextra','-Werror','-I',str(ROOT/'src'),str(p/'protocol.c'),'-o',str(p/'protocol.exe')],capture_output=True,check=True,env=ENV)
+   subprocess.run([str(CC),'-std=c11','-O2','-Wall','-Wextra','-Werror','-I',str(ROOT/'src'),str(p/'protocol.c'),'-lm','-o',str(p/'protocol.exe')],capture_output=True,check=True,env=ENV)
    run=subprocess.run([str(p/'protocol.exe')],env=ENV,capture_output=True,timeout=10);self.assertEqual(run.returncode,0,run.stderr.decode(errors='replace'))
 if __name__=='__main__':unittest.main(verbosity=2)

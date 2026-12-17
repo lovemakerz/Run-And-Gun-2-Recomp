@@ -4,7 +4,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'src'))
 from translate_dsp import translate, translate_many
-CC=Path('C:/msys64/ucrt64/bin/gcc.exe')
+CC=(Path('C:/msys64/ucrt64/bin/gcc.exe') if os.name=='nt' else Path('/usr/bin/gcc'))
 ENV=dict(os.environ,PATH=str(CC.parent)+os.pathsep+os.environ.get('PATH',''))
 
 class DSPTests(unittest.TestCase):
@@ -60,7 +60,7 @@ class DSPTests(unittest.TestCase):
    (p/'dsp.c').write_text(source)
    initial=','.join(hex(x) for x in words)
    (p/'test.c').write_text('#include <assert.h>\n#include "dsp_runtime.h"\n#include "gx_pcm_serial.h"\nstatic GXDSP s;\nint main(void){uint32_t program[256]={'+initial+'};gx_dsp_init(&s);memcpy(s.program,program,sizeof program);s.control=0xfc;s.idle=0;s.code_revision=1;'+body+'return 0;}')
-   build=subprocess.run([str(CC),'-std=c11','-O1','-Wall','-Wextra','-Werror','-I',str(ROOT/'src'),str(p/'dsp.c'),str(p/'test.c'),'-o',str(p/'test.exe')],capture_output=True,env=ENV)
+   build=subprocess.run([str(CC),'-std=c11','-O1','-Wall','-Wextra','-Werror','-I',str(ROOT/'src'),str(p/'dsp.c'),str(p/'test.c'),'-lm','-o',str(p/'test.exe')],capture_output=True,env=ENV)
    self.assertEqual(build.returncode,0,build.stderr.decode(errors='replace'))
    run=subprocess.run([str(p/'test.exe')],capture_output=True,env=ENV,timeout=10)
    self.assertEqual(run.returncode,0,run.stderr.decode(errors='replace'))

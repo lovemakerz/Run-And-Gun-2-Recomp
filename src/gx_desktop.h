@@ -112,6 +112,9 @@ static void gx_host_paint(void){
 }
 static LRESULT CALLBACK gx_host_proc(HWND window,UINT msg,WPARAM wp,LPARAM lp){
  switch(msg){
+ case WM_SETFOCUS:case WM_WINDOWPOSCHANGED:
+  if(gx_window)gx_update_cursor();
+  break;
  case WM_SETCURSOR:
   if(LOWORD(lp)==HTCLIENT){SetCursor(gx_pause_open?LoadCursor(NULL,IDC_ARROW):NULL);return TRUE;}
   break;
@@ -129,8 +132,8 @@ static int gx_desktop_open(GXBoard *board,const char *graphics){
  gx_wide=GetPrivateProfileIntA("display","wide",1,gx_settings)!=0;gx_english=GetPrivateProfileIntA("display","english",0,gx_settings)!=0;gx_muted=GetPrivateProfileIntA("audio","mute",0,gx_settings)!=0;
  FILE *f=fopen(gx_eeprom_path,"rb");if(f){uint8_t raw[128];size_t n=fread(raw,1,128,f);int c=fgetc(f);fclose(f);if(n==128&&c==EOF){for(unsigned i=0;i<64;i++)board->eeprom.words[i]=(uint16_t)gx_be16(raw+2*i);puts("GX_NATIVE_EEPROM loaded local native save");}else puts("GX_NATIVE_EEPROM invalid local file ignored; original retained");}
  if(!gx_renderer_init(&gx_renderer,graphics)){MessageBoxA(NULL,"Donnees graphiques locales absentes. Relancer la preparation automatique.","Run and Gun 2",MB_ICONERROR);return 0;}
- WNDCLASSA wc;memset(&wc,0,sizeof wc);wc.lpfnWndProc=gx_host_proc;wc.hInstance=GetModuleHandleA(NULL);wc.lpszClassName="RunAndGun2Native100";wc.hCursor=LoadCursor(NULL,IDC_ARROW);RegisterClassA(&wc);
- gx_window=CreateWindowA(wc.lpszClassName,"Run and Gun 2 Native",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,800,640,NULL,NULL,wc.hInstance,NULL);if(!gx_window)return 0;gx_host_resize();gx_host_title();if(start_fullscreen)gx_host_fullscreen(1);ShowWindow(gx_window,SW_SHOW);UpdateWindow(gx_window);
+ WNDCLASSA wc;memset(&wc,0,sizeof wc);wc.lpfnWndProc=gx_host_proc;wc.hInstance=GetModuleHandleA(NULL);wc.lpszClassName="RunAndGun2Native100";wc.hCursor=NULL;RegisterClassA(&wc);
+ gx_window=CreateWindowA(wc.lpszClassName,"Run and Gun 2 Native",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,800,640,NULL,NULL,wc.hInstance,NULL);if(!gx_window)return 0;gx_host_resize();gx_host_title();if(start_fullscreen)gx_host_fullscreen(1);ShowWindow(gx_window,SW_SHOW);UpdateWindow(gx_window);gx_update_cursor();
  QueryPerformanceFrequency(&gx_frequency);QueryPerformanceCounter(&gx_started);
  gx_pad_library=LoadLibraryA("xinput1_4.dll");if(!gx_pad_library)gx_pad_library=LoadLibraryA("xinput9_1_0.dll");if(gx_pad_library){FARPROC proc=GetProcAddress(gx_pad_library,"XInputGetState");memcpy(&gx_pad_get,&proc,sizeof gx_pad_get);}
  _putenv("RUNGUN_AUDIO_LIVE=1");rg_audio_live_init();puts("GX_DESKTOP opened native=1 video=CPU_raster presentation=V104_Vulkan_or_buffered_GDI interpreter=0 jit=0 emulator=0");return 1;

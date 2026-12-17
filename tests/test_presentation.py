@@ -17,7 +17,7 @@ int main(void){
  v=gx_viewport(0,0,512,1);assert(!v.w&&!v.h);v=gx_viewport(10,20,384,0);assert(!v.w&&!v.h);
  return 0;}
 '''
-  cc=Path('C:/msys64/ucrt64/bin/gcc.exe');env=dict(os.environ,PATH=str(cc.parent)+os.pathsep+os.environ.get('PATH',''))
+  cc=(Path('C:/msys64/ucrt64/bin/gcc.exe') if os.name=='nt' else Path('/usr/bin/gcc'));env=dict(os.environ,PATH=str(cc.parent)+os.pathsep+os.environ.get('PATH',''))
   with tempfile.TemporaryDirectory(dir=ROOT/'private') as folder:
    p=Path(folder);(p/'test.c').write_text(source)
    subprocess.run([str(cc),'-std=c11','-O1','-Wall','-Wextra','-Werror','-I',str(ROOT/'src'),str(p/'test.c'),'-o',str(p/'test.exe')],env=env,check=True,capture_output=True)

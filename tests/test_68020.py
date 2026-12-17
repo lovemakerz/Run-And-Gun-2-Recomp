@@ -4,7 +4,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'src'))
 from translate_gx import GX020
-CC=Path('C:/msys64/ucrt64/bin/gcc.exe')
+CC=(Path('C:/msys64/ucrt64/bin/gcc.exe') if os.name=='nt' else Path('/usr/bin/gcc'))
 ENV=dict(os.environ,PATH=str(CC.parent)+os.pathsep+os.environ.get('PATH',''))
 class CPU020(unittest.TestCase):
  def test_long_division_signed_unsigned_remainder_and_overlap(self):

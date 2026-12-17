@@ -2,7 +2,7 @@
 import os,subprocess,tempfile,unittest
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
-CC=Path('C:/msys64/ucrt64/bin/gcc.exe')
+CC=(Path('C:/msys64/ucrt64/bin/gcc.exe') if os.name=='nt' else Path('/usr/bin/gcc'))
 ENV=dict(os.environ,PATH=str(CC.parent)+os.pathsep+os.environ.get('PATH',''))
 class Type4Tests(unittest.TestCase):
  def execute(self,body):

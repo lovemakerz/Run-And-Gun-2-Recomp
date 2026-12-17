@@ -1,4 +1,19 @@
-# Run and Gun 2 Recomp — V1.0.0
+# Run and Gun 2 Recomp
+
+## Run and Gun 2 Recomp v1.1.0
+
+Native Linux and Windows x64 builds. Includes controller and menu improvements, CRT profiles and automatic cursor hiding outside the menu. Use Esc or Start + Select for the menu.
+
+Extract into a writable folder. Supply your own **rungun2.zip** and **konamigx.zip** in `roms/`. No ROMs or BIOS included.
+
+* Linux x64 requires SDL 3.2+, Python 3.10+, flock, ALSA and X11 or Wayland. Run `Jouer.sh`.
+* Windows x64 runs `RunAndGun2_Recomp.exe`.
+* RecompLauncher uses the included recomplauncher.json. Selected ZIPs are copied to roms/ on first use. Move existing copies aside before changing them.
+* Quiver Launcher users can add https://github.com/lovemakerz/Run-And-Gun-2-Recomp manually and select the program above if prompted.
+
+[Downloads](https://github.com/lovemakerz/Run-And-Gun-2-Recomp/releases/latest)
+
+## Previous Windows release (1.0.0)
 
 **Recomp by LoVeMaKeRz** · Windows x64 · Konami GX
 

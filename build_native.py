@@ -30,7 +30,9 @@ def assemble(folder):
  return dict(main_sha256=sha(main),sound_sha256=sha(sound),rom_files_verified=len(expected))
 def main():
  PRIVATE.mkdir(exist_ok=True);REPORTS.mkdir(exist_ok=True)
- cc=Path('C:/msys64/ucrt64/bin/gcc.exe')
+ linux=sys.platform.startswith('linux')
+ cc=Path(shutil.which('gcc') or '/usr/bin/gcc') if linux else Path('C:/msys64/ucrt64/bin/gcc.exe')
+ if linux and not cc.exists():raise RuntimeError('Installer GCC.')
  if not cc.exists():raise RuntimeError('MSYS2 UCRT64 GCC introuvable. Voir TESTEURS_FR_EN.txt pour la premiere preparation.')
  env=dict(os.environ,PATH=str(cc.parent)+os.pathsep+os.environ.get('PATH',''))
  stamp=datetime.datetime.now().strftime('%Y%m%d_%H%M%S');logdir=REPORTS/stamp;logdir.mkdir()
@@ -40,10 +42,11 @@ def main():
  from prepare_graphics import prepare
  prepare(rom_folder())
  for cpu,image,folder,exe in [('main','main_image.bin','build','RunAndGun2_Native_CPU.exe'),('sound','sound_padded.bin','sound_build','RunAndGun2_Native_Sound_CPU.exe')]:
+  if linux:exe=exe.removesuffix('.exe')
   dest=PRIVATE/folder;dest.mkdir(exist_ok=True)
   with (logdir/(cpu+'_build.log')).open('wb') as log:
    subprocess.run([sys.executable,str(ROOT/'src/translate_gx.py'),'--cpu',cpu,'--image',str(PRIVATE/image),'--out',str(dest)],stdout=log,stderr=subprocess.STDOUT,check=True)
-   subprocess.run([str(cc),'-std=c11','-O0','-Wall','-Wextra','-Werror','-Wno-unused-function','-I',str(ROOT/'src'),str(dest/'gx_generated.c'),'-o',str(dest/exe)],env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
+   subprocess.run([str(cc),'-std=c11','-O0','-Wall','-Wextra','-Werror','-Wno-unused-function','-I',str(ROOT/'src'),str(dest/'gx_generated.c'),'-lm','-o',str(dest/exe)],env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
   run=subprocess.run([str(dest/exe),str(PRIVATE/image),'1000000'],env=env,capture_output=True,timeout=30)
   (logdir/(cpu+'_run.log')).write_bytes(run.stdout+run.stderr)
   result[cpu]=dict(exit_code=run.returncode,translation=json.loads((dest/'translation.json').read_text()),summary=run.stdout.decode(errors='replace').splitlines()[-2:])
@@ -72,14 +75,16 @@ def main():
   with (logdir/('integrated_'+cpu+'_build.log')).open('wb') as log:
    subprocess.run([sys.executable,str(ROOT/'src/translate_gx.py'),'--cpu',cpu,'--image',str(PRIVATE/image),'--out',str(dest),'--integrated',*(['--discover-program-pointers','--seed','0x1a62','--seed','0x151c','--seed','0x156e','--seed','0x696e','--seed','0x5418'] if cpu=='sound' else ['--discover-program-pointers','--seed','0x209f2c','--seed','0x20bf18','--seed','0x206eec','--seed','0x20bf94','--seed','0x4aa490'])],stdout=log,stderr=subprocess.STDOUT,check=True)
   sources.append(str(dest/'gx_generated.c'))
- exe=PRIVATE/'RunAndGun2_Native_Cooperative.exe'
+ exe=PRIVATE/('RunAndGun2_Cooperative' if linux else 'RunAndGun2_Native_Cooperative.exe')
  with (logdir/'cooperative_build.log').open('wb') as log:
   objects=[]
   for cpu,source in zip(['main','sound'],sources):
    obj=PRIVATE/(cpu+'.o');subprocess.run([str(cc),'-std=c11','-O1','-Wall','-Wextra','-Werror','-Wno-unused-function','-I',str(ROOT/'src'),'-c',source,'-o',str(obj)],env=env,stdout=log,stderr=subprocess.STDOUT,check=True);objects.append(str(obj))
   common=[str(cc),'-std=c11','-O1','-Wall','-Wextra','-Werror','-Wno-unused-function','-I',str(ROOT/'src'),'-I',str(ROOT/'gpu_v104/include'),*objects,str(dspdir/'dsp_generated.c'),str(ROOT/'src/gx_scheduler.c')]
-  subprocess.run([*common,'-o',str(exe)],env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
-  subprocess.run([*common,'-DGX_DESKTOP','-o',str(PRIVATE/'RunAndGun2_Native.exe'),'-lgdi32','-luser32','-lwinmm'],env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
+  subprocess.run([*common,'-o',str(exe),'-lm'],env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
+  if linux:
+   subprocess.run([*common,'-DGX_DESKTOP','-o',str(PRIVATE/'RunAndGun2'),'-l:libSDL3.so.0','-ldl','-lm'],env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
+  else:subprocess.run([*common,'-DGX_DESKTOP','-o',str(PRIVATE/'RunAndGun2_Native.exe'),'-lgdi32','-luser32','-lwinmm'],env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
 
  run=subprocess.run([str(exe),str(PRIVATE/'main_image.bin'),str(PRIVATE/'sound_padded.bin'),str(PRIVATE/'samples.bin'),'500000000'],env=env,capture_output=True,timeout=100)
  text=(run.stdout+run.stderr).decode(errors='replace');(logdir/'cooperative_run.log').write_text(text)

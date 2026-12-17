@@ -1,0 +1,49 @@
+{
+  "format": 1,
+  "name": "Run and Gun 2 Recomp",
+  "repo": "lovemakerz/Run-And-Gun-2-Recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "rungun2.zip",
+      "role": "game",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "zip"
+          ],
+          "requires": [
+            "bios"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "bios",
+      "label": "konamigx.zip",
+      "role": "other",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "zip"
+          ]
+        }
+      ]
+    }
+  ],
+  "start": {
+    "program": [
+      "Start.cmd",
+      "Jouer.sh"
+    ],
+    "env": {
+      "RG_GAME": "{input:game}",
+      "RG_BIOS": "{input:bios}"
+    }
+  },
+  "saves": [
+    "native_saves"
+  ]
+}

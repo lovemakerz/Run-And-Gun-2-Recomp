@@ -1,5 +1,9 @@
 /* Cooperative startup scheduler. Clock ratio 24:8 MHz, 4 estimated cycles/instruction.
    This first policy is not cycle-accurate and is reported as such. */
+#ifdef __linux__
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,7 +11,11 @@
 #include "gx_board.h"
 #include "dsp_runtime.h"
 #ifdef GX_DESKTOP
+#ifdef __linux__
+#include "gx_linux.h"
+#else
 #include "gx_desktop.h"
+#endif
 #endif
 static GXBoard board;
 static FILE *dsp_trace;
@@ -52,7 +60,11 @@ void gx_board_mail_log(GXBoard *b,unsigned cpu,unsigned write,unsigned reg,unsig
 int main(int argc,char **argv){
 #ifdef GX_DESKTOP
  char *defaults[]={"native","private/main_image.bin","private/sound_padded.bin","private/samples.bin","18446744073709551615","private/graphics"};
+#ifdef __linux__
+ if(argc==1){argv=defaults;argc=6;}
+#else
  if(argc==1){char root[4096];GetModuleFileNameA(NULL,root,sizeof root);char *end=strrchr(root,'\\');if(end)*end=0;end=strrchr(root,'\\');if(end)*end=0;SetCurrentDirectoryA(root);if(GetConsoleWindow()){_mkdir("diagnostics");freopen("diagnostics/native_direct.log","w",stdout);freopen("diagnostics/native_direct_errors.log","w",stderr);setvbuf(stdout,NULL,_IOLBF,0);}argv=defaults;argc=6;}
+#endif
 #endif
  if(argc<4){fputs("Native GX cooperative CPU probe; not yet playable. Main image, sound image, sample image required.\n",stderr);return 2;}
  gx_ee_init(&board.eeprom);gx_dsp_init(&board.dsp);board.dsw=0xfeffff00u;board.inputs=board.service=0xffffffffu;board.rdport_status=0xfc;
